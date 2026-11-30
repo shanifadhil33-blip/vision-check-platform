@@ -89,3 +89,42 @@ describe("baseline and unavailable payloads", () => {
     expect(parseUnavailableBroadcast({ reason: "<script>" })).toBeNull();
   });
 });
+
+describe("unavailable diag", () => {
+  const DIAG = { frame_w: 2160, frame_h: 3840, half_searches: 26, full_searches: 17, rough_found: 0, refined: 0 };
+
+  it("a valid diag passes through with the reason", () => {
+    expect(parseUnavailableBroadcast({ reason: "no_marker", diag: DIAG })).toEqual({ reason: "no_marker", diag: DIAG });
+  });
+
+  it("extra keys in diag are dropped, the six counts kept", () => {
+    expect(parseUnavailableBroadcast({ reason: "no_baseline", diag: { ...DIAG, note: "x" } })).toEqual({
+      reason: "no_baseline",
+      diag: DIAG,
+    });
+  });
+
+  it("a diag with a negative value is dropped and the reason kept", () => {
+    expect(parseUnavailableBroadcast({ reason: "no_marker", diag: { ...DIAG, rough_found: -1 } })).toEqual({
+      reason: "no_marker",
+    });
+  });
+
+  it("a diag with a non-integer value is dropped and the reason kept", () => {
+    expect(parseUnavailableBroadcast({ reason: "no_marker", diag: { ...DIAG, frame_w: 2160.5 } })).toEqual({
+      reason: "no_marker",
+    });
+  });
+
+  it("a diag missing a count, not an object, or with a string count is dropped and the reason kept", () => {
+    const missing: Record<string, number> = { ...DIAG };
+    delete missing.refined;
+    for (const diag of [missing, [1, 2, 3, 4, 5, 6], "diag", null, { ...DIAG, half_searches: "26" }]) {
+      expect(parseUnavailableBroadcast({ reason: "no_marker", diag })).toEqual({ reason: "no_marker" });
+    }
+  });
+
+  it("a bad reason is still refused, diag or not", () => {
+    expect(parseUnavailableBroadcast({ reason: "<script>", diag: DIAG })).toBeNull();
+  });
+});

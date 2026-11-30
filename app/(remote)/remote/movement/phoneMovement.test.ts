@@ -1,8 +1,12 @@
 import { describe, expect, it } from "vitest";
-import type { CameraStartResult, FrameResult } from "./markerCamera";
+import type { CameraStartResult, FrameResult, SearchCounts } from "./markerCamera";
 import { createPhoneMovement, type PhoneMovementDeps, type PhoneMovementStatusView } from "./phoneMovement";
 
-function harness(options: { startResults?: CameraStartResult[]; stored?: string; hidden?: boolean } = {}) {
+type CameraCounts = { searchCounts: SearchCounts; frameWidthCameraPx: number | null; frameHeightCameraPx: number | null };
+
+function harness(
+  options: { startResults?: CameraStartResult[]; stored?: string; hidden?: boolean; counts?: CameraCounts } = {},
+) {
   let nowMs = 0;
   let hidden = options.hidden ?? false;
   const sent: [string, Record<string, unknown>][] = [];
@@ -39,7 +43,8 @@ function harness(options: { startResults?: CameraStartResult[]; stored?: string;
     clearInterval: () => undefined,
     createCamera: (callback) => {
       onFrame = callback;
-      return camera;
+      // Only a camera given counts reports them, as MarkerCamera does; the plain fake has none.
+      return options.counts === undefined ? camera : Object.assign(camera, options.counts);
     },
     joinChannel: () => ({
       sendNudge: async () => true,
@@ -168,6 +173,58 @@ describe("phone movement: giving up", () => {
     h.advance(1);
     expect(h.sent).toEqual([["distance_unavailable", { reason: "no_marker" }]]);
     expect(h.camera.running).toBe(false);
+  });
+
+  const COUNTS: CameraCounts = {
+    searchCounts: { half: 26, full: 17, roughFound: 0, refined: 0 },
+    frameWidthCameraPx: 2160,
+    frameHeightCameraPx: 3840,
+  };
+  const DIAG = { frame_w: 2160, frame_h: 3840, half_searches: 26, full_searches: 17, rough_found: 0, refined: 0 };
+
+  it("no marker after 10 s sends diag with the camera's counts, and resends the same diag", async () => {
+    const h = harness({ counts: COUNTS });
+    h.phone.tapAtMark();
+    await flush();
+    h.advance(10000);
+    expect(h.sent).toEqual([["distance_unavailable", { reason: "no_marker", diag: DIAG }]]);
+    h.advance(5000);
+    expect(h.sent.length).toBeGreaterThan(1);
+    for (const message of h.sent) {
+      expect(message).toEqual(["distance_unavailable", { reason: "no_marker", diag: DIAG }]);
+    }
+  });
+
+  it("no baseline after 20 s (marker seen, too few refined frames) sends diag too", async () => {
+    const h = harness({ counts: { ...COUNTS, searchCounts: { half: 40, full: 20, roughFound: 12, refined: 5 } } });
+    h.phone.tapAtMark();
+    await flush();
+    h.framesFor(250, 91);
+    h.framesFor(19750, null);
+    expect(h.sent).toEqual([
+      [
+        "distance_unavailable",
+        {
+          reason: "no_baseline",
+          diag: { frame_w: 2160, frame_h: 3840, half_searches: 40, full_searches: 20, rough_found: 12, refined: 5 },
+        },
+      ],
+    ]);
+  });
+
+  it("other reasons send no diag, even from a camera with counts", async () => {
+    const h = harness({ counts: COUNTS, startResults: [{ ok: false, reason: "camera_refused" }] });
+    h.phone.tapAtMark();
+    await flush();
+    expect(h.sent).toEqual([["distance_unavailable", { reason: "camera_refused" }]]);
+  });
+
+  it("before any frame the frame size is sent as 0", async () => {
+    const h = harness({ counts: { ...COUNTS, frameWidthCameraPx: null, frameHeightCameraPx: null } });
+    h.phone.tapAtMark();
+    await flush();
+    h.advance(10000);
+    expect(h.sent).toEqual([["distance_unavailable", { reason: "no_marker", diag: { ...DIAG, frame_w: 0, frame_h: 0 } }]]);
   });
 });
 

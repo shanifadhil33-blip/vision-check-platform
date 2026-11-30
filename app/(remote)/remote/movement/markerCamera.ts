@@ -6,13 +6,22 @@
  * this object.
  *
  * Speed: until the marker is found, detection runs on a half-scale copy of
- * the frame. Once found, only a crop of 3x the marker's size around where it
- * was last seen is read, at full resolution; detection and refinement both
- * run on that crop. The whole full-resolution frame is never read.
+ * the frame, alternating with a full-resolution read of the whole frame (at
+ * most every FULL_SEARCH_MIN_INTERVAL_MS) for a marker too small to decode
+ * at half scale. Once found, only a crop of 3x the marker's size around
+ * where it was last seen is read, at full resolution; detection and
+ * refinement both run on that crop. The whole frame is never read while the
+ * marker is tracked.
  */
 
 import type { UnavailableReason } from "@/lib/movement/broadcast";
-import { markerCrop, type CropRect, searchImageSize } from "@/lib/movement/vision/crop";
+import {
+  markerCrop,
+  type CropRect,
+  nextSearchScale,
+  type SearchScale,
+  searchImageSize,
+} from "@/lib/movement/vision/crop";
 import { type CameraPoint, quadCentre } from "@/lib/movement/vision/geometry";
 import {
   createMarkerDetector,
@@ -33,12 +42,24 @@ export type FrameResult = {
   atEpochMs: number;
 };
 
+/** Since the last start(): whole-frame searches by scale, passes that found rough corners, refined frames. */
+export type SearchCounts = {
+  readonly half: number;
+  readonly full: number;
+  readonly roughFound: number;
+  readonly refined: number;
+};
+
 export type CameraStartResult =
   | { ok: true; widthCameraPx: number; heightCameraPx: number }
   | { ok: false; reason: UnavailableReason };
 
-/** While searching the whole (half-scale) frame, at most one search this often: the costly path. */
+/** While searching the whole frame, at most one search this often: the costly path. */
 export const MIN_SEARCH_INTERVAL_MS = 200;
+
+function zeroCounts(): { half: number; full: number; roughFound: number; refined: number } {
+  return { half: 0, full: 0, roughFound: 0, refined: 0 };
+}
 
 type VideoWithFrameCallback = HTMLVideoElement & {
   requestVideoFrameCallback?: (callback: () => void) => number;
@@ -74,7 +95,9 @@ export class MarkerCamera {
   private video: VideoWithFrameCallback | null = null;
   private stream: MediaStream | null = null;
   private detector: MarkerDetector | null = null;
-  private searchCanvas: HTMLCanvasElement | null = null;
+  /** One search canvas per scale, so alternating searches do not resize a canvas each time. */
+  private halfSearchCanvas: HTMLCanvasElement | null = null;
+  private fullSearchCanvas: HTMLCanvasElement | null = null;
   private cropCanvas: HTMLCanvasElement | null = null;
   private frameHandle: number | null = null;
   private animationHandle: number | null = null;
@@ -84,9 +107,30 @@ export class MarkerCamera {
   private tracked: { centre: CameraPoint; sizeCameraPx: number } | null = null;
   private startGeneration = 0;
   private lastSearchAtMs: number | null = null;
+  /** Scale of the last whole-frame search since the marker was last tracked; null before the first. */
+  private lastSearchScale: SearchScale | null = null;
+  private lastFullSearchAtMs: number | null = null;
+  private counts = zeroCounts();
+  private latestFrameWidthCameraPx: number | null = null;
+  private latestFrameHeightCameraPx: number | null = null;
   running = false;
 
   constructor(private readonly onFrame: (result: FrameResult) => void) {}
+
+  /** A copy of the counts since the last start(). */
+  get searchCounts(): SearchCounts {
+    return { ...this.counts };
+  }
+
+  /** The latest frame's videoWidth since the last start(); null before the first frame. */
+  get frameWidthCameraPx(): number | null {
+    return this.latestFrameWidthCameraPx;
+  }
+
+  /** The latest frame's videoHeight since the last start(); null before the first frame. */
+  get frameHeightCameraPx(): number | null {
+    return this.latestFrameHeightCameraPx;
+  }
 
   /**
    * Asks for the rear camera. getUserMedia is called before the first await,
@@ -95,6 +139,11 @@ export class MarkerCamera {
   start(): Promise<CameraStartResult> {
     this.stop();
     const generation = ++this.startGeneration;
+    this.counts = zeroCounts();
+    this.latestFrameWidthCameraPx = null;
+    this.latestFrameHeightCameraPx = null;
+    this.lastSearchScale = null;
+    this.lastFullSearchAtMs = null;
     if (
       typeof window === "undefined" ||
       !window.isSecureContext ||
@@ -264,6 +313,8 @@ export class MarkerCamera {
     if (frameWidthCameraPx === 0 || frameHeightCameraPx === 0) {
       return undefined;
     }
+    this.latestFrameWidthCameraPx = frameWidthCameraPx;
+    this.latestFrameHeightCameraPx = frameHeightCameraPx;
 
     let rough: CameraPoint[] | null = null;
     if (this.tracked !== null) {
@@ -283,11 +334,12 @@ export class MarkerCamera {
             originYCameraPx: crop.topCameraPx,
           });
           if (rough !== null) {
+            this.counts.roughFound += 1;
             return this.refineAndTrack(rough, greyFromRgba(rgba, crop));
           }
         }
       }
-      // Lost from the crop: back to the half-scale search on the next frame.
+      // Lost from the crop: back to the whole-frame search (half scale first) on the next frame.
       this.tracked = null;
       return null;
     }
@@ -297,9 +349,24 @@ export class MarkerCamera {
       return undefined;
     }
     this.lastSearchAtMs = nowMs;
-    const { widthDetectionPx, heightDetectionPx } = searchImageSize(frameWidthCameraPx, frameHeightCameraPx);
-    this.searchCanvas ??= document.createElement("canvas");
-    const search = this.searchCanvas;
+    // Half, full, half, full: a full-resolution read only after a half one, and at most every 500 ms.
+    const scale = nextSearchScale({
+      lastScale: this.lastSearchScale,
+      lastFullAtMs: this.lastFullSearchAtMs,
+      nowMs,
+    });
+    this.lastSearchScale = scale;
+    if (scale === 1) {
+      this.lastFullSearchAtMs = nowMs;
+      this.counts.full += 1;
+    } else {
+      this.counts.half += 1;
+    }
+    const { widthDetectionPx, heightDetectionPx } = searchImageSize(frameWidthCameraPx, frameHeightCameraPx, scale);
+    const search =
+      scale === 1
+        ? (this.fullSearchCanvas ??= document.createElement("canvas"))
+        : (this.halfSearchCanvas ??= document.createElement("canvas"));
     if (search.width !== widthDetectionPx || search.height !== heightDetectionPx) {
       search.width = widthDetectionPx;
       search.height = heightDetectionPx;
@@ -319,6 +386,7 @@ export class MarkerCamera {
     if (rough === null) {
       return null;
     }
+    this.counts.roughFound += 1;
     const roughSize = singleMarkerSizeCameraPx(rough);
     const roughCentre = quadCentre(rough);
     if (roughSize === null || roughCentre === null) {
@@ -359,9 +427,14 @@ export class MarkerCamera {
     const centre = quadCentre(corners);
     const trackedSize = singleMarkerSizeCameraPx(corners);
     this.tracked = centre !== null && trackedSize !== null ? { centre, sizeCameraPx: trackedSize } : null;
+    if (this.tracked !== null) {
+      // Tracking: the next whole-frame search, after a loss, starts again at half scale.
+      this.lastSearchScale = null;
+    }
     if (refined === null) {
       return null;
     }
+    this.counts.refined += 1;
     return singleMarkerSizeCameraPx(refined.corners);
   }
 
@@ -419,7 +492,8 @@ export class MarkerCamera {
     this.stop();
     this.video?.remove();
     this.video = null;
-    this.searchCanvas = null;
+    this.halfSearchCanvas = null;
+    this.fullSearchCanvas = null;
     this.cropCanvas = null;
   }
 }

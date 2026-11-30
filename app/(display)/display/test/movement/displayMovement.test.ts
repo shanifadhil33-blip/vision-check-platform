@@ -108,6 +108,25 @@ describe("main screen movement: waiting for the baseline", () => {
     expect(h.movement.view()).toBeNull();
   });
 
+  it("a phone no_marker with diag saves movement_unavailable with phone_diag exactly as given", () => {
+    const h = harness();
+    h.movement.planLetter(9);
+    const diag = { frame_w: 2160, frame_h: 3840, half_searches: 26, full_searches: 17, rough_found: 0, refined: 0 };
+    h.movement.receive("distance_unavailable", { reason: "no_marker", diag });
+    expect(h.recorded.events.filter(([type]) => type === "movement_unavailable")).toEqual([
+      ["movement_unavailable", { reason: "no_marker", source: "phone", phone_diag: diag }],
+    ]);
+  });
+
+  it("a phone reason without diag, or with a malformed one, saves no phone_diag key", () => {
+    const h = harness();
+    h.movement.planLetter(9);
+    h.movement.receive("distance_unavailable", { reason: "no_marker", diag: { frame_w: -1 } });
+    expect(h.recorded.events.filter(([type]) => type === "movement_unavailable")).toEqual([
+      ["movement_unavailable", { reason: "no_marker", source: "phone" }],
+    ]);
+  });
+
   it("the phone's unavailable notice ends the wait at once", () => {
     const h = harness();
     h.movement.planLetter(9);

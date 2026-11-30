@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { markerCrop, searchImageSize } from "./crop";
+import { FULL_SEARCH_MIN_INTERVAL_MS, markerCrop, nextSearchScale, searchImageSize } from "./crop";
 import { quadCentre } from "./geometry";
 import { createMarkerDetector, MARKER_CELLS_ACROSS, MOVEMENT_MARKER_ID } from "./markers";
 import { singleMarkerSizeCameraPx } from "./markerSize";
@@ -38,6 +38,51 @@ describe("marker crop", () => {
 
   it("the search image for a 3840 x 2160 frame is 1920 x 1080", () => {
     expect(searchImageSize(3840, 2160)).toEqual({ widthDetectionPx: 1920, heightDetectionPx: 1080 });
+  });
+
+  it("a 2160 x 3840 portrait frame searches at 1080 x 1920 by default and 2160 x 3840 at scale 1", () => {
+    expect(searchImageSize(2160, 3840)).toEqual({ widthDetectionPx: 1080, heightDetectionPx: 1920 });
+    expect(searchImageSize(2160, 3840, 1)).toEqual({ widthDetectionPx: 2160, heightDetectionPx: 3840 });
+  });
+});
+
+describe("next search scale while the marker is not tracked", () => {
+  it("the full-search limit is 500 ms", () => {
+    expect(FULL_SEARCH_MIN_INTERVAL_MS).toBe(500);
+  });
+
+  it("the first search is half scale", () => {
+    expect(nextSearchScale({ lastScale: null, lastFullAtMs: null, nowMs: 0 })).toBe(0.5);
+  });
+
+  it("after a half search with no full one yet: full", () => {
+    expect(nextSearchScale({ lastScale: 0.5, lastFullAtMs: null, nowMs: 0 })).toBe(1);
+  });
+
+  it("after a full search: half", () => {
+    expect(nextSearchScale({ lastScale: 1, lastFullAtMs: 0, nowMs: 200 })).toBe(0.5);
+  });
+
+  it("after a half search, full only once 500 ms have passed since the last full one", () => {
+    expect(nextSearchScale({ lastScale: 0.5, lastFullAtMs: 0, nowMs: 400 })).toBe(0.5);
+    expect(nextSearchScale({ lastScale: 0.5, lastFullAtMs: 0, nowMs: 499 })).toBe(0.5);
+    expect(nextSearchScale({ lastScale: 0.5, lastFullAtMs: 0, nowMs: 500 })).toBe(1);
+  });
+
+  it("one search every 200 ms from nothing runs half, full, half, half, full, half, half, full", () => {
+    let lastScale: 0.5 | 1 | null = null;
+    let lastFullAtMs: number | null = null;
+    const order: (0.5 | 1)[] = [];
+    for (let nowMs = 0; nowMs <= 1400; nowMs += 200) {
+      const scale = nextSearchScale({ lastScale, lastFullAtMs, nowMs });
+      order.push(scale);
+      lastScale = scale;
+      if (scale === 1) {
+        lastFullAtMs = nowMs;
+      }
+    }
+    // Full at 200, 800 and 1400: 600 ms apart, never closer than 500 ms, never two in a row.
+    expect(order).toEqual([0.5, 1, 0.5, 0.5, 1, 0.5, 0.5, 1]);
   });
 });
 

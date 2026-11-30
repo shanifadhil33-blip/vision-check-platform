@@ -28,6 +28,7 @@ import {
   receiveDistance,
   type BaselineBroadcast,
   type DistanceStream,
+  type UnavailableDiag,
 } from "@/lib/movement/broadcast";
 import { type DistanceDecision, isPauseDecision } from "@/lib/movement/decide";
 import { letterLayout, type LetterLayout, markerSlot, type MarkerSlot } from "@/lib/movement/markerSlot";
@@ -300,12 +301,15 @@ export function createDisplayMovement(input: {
     setHold(screen);
   }
 
-  function markUnavailable(reason: string, source: "phone" | "main"): void {
+  function markUnavailable(reason: string, source: "phone" | "main", phoneDiag?: UnavailableDiag): void {
     if (unavailable !== null || stopped) {
       return;
     }
     unavailable = reason;
-    hooks.appendEvent("movement_unavailable", { reason, source });
+    hooks.appendEvent(
+      "movement_unavailable",
+      phoneDiag === undefined ? { reason, source } : { reason, source, phone_diag: { ...phoneDiag } },
+    );
     waitStartedAtMs = null;
     endHold();
     emitView();
@@ -392,7 +396,7 @@ export function createDisplayMovement(input: {
     } else if (event === DISTANCE_UNAVAILABLE_EVENT) {
       const parsed = parseUnavailableBroadcast(payload);
       if (parsed !== null) {
-        markUnavailable(parsed.reason, "phone");
+        markUnavailable(parsed.reason, "phone", parsed.diag);
       }
     }
   }

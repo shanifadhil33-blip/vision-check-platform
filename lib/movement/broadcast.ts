@@ -47,7 +47,30 @@ export const UNAVAILABLE_REASONS = [
 
 export type UnavailableReason = (typeof UNAVAILABLE_REASONS)[number];
 
-export type UnavailableBroadcast = { reason: UnavailableReason };
+/**
+ * Why the phone's search failed, sent with no_marker and no_baseline: the
+ * latest frame size and the camera's counts since it last started.
+ */
+export type UnavailableDiag = {
+  frame_w: number;
+  frame_h: number;
+  half_searches: number;
+  full_searches: number;
+  rough_found: number;
+  refined: number;
+};
+
+export const UNAVAILABLE_DIAG_KEYS = [
+  "frame_w",
+  "frame_h",
+  "half_searches",
+  "full_searches",
+  "rough_found",
+  "refined",
+] as const satisfies readonly (keyof UnavailableDiag)[];
+
+/** diag is present only when the phone sent one and all six values are non-negative integers. */
+export type UnavailableBroadcast = { reason: UnavailableReason; diag?: UnavailableDiag };
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === "object" && !Array.isArray(value);
@@ -119,7 +142,24 @@ export function parseUnavailableBroadcast(value: unknown): UnavailableBroadcast 
   if (typeof reason !== "string" || !(UNAVAILABLE_REASONS as readonly string[]).includes(reason)) {
     return null;
   }
-  return { reason: reason as UnavailableReason };
+  const diag = parseUnavailableDiag(value.diag);
+  return diag === null ? { reason: reason as UnavailableReason } : { reason: reason as UnavailableReason, diag };
+}
+
+/** The six counts, or null when absent or anything in them is malformed. Extra keys are dropped. */
+export function parseUnavailableDiag(value: unknown): UnavailableDiag | null {
+  if (!isRecord(value)) {
+    return null;
+  }
+  const diag: Partial<UnavailableDiag> = {};
+  for (const key of UNAVAILABLE_DIAG_KEYS) {
+    const count = value[key];
+    if (typeof count !== "number" || !Number.isSafeInteger(count) || count < 0) {
+      return null;
+    }
+    diag[key] = count;
+  }
+  return diag as UnavailableDiag;
 }
 
 /** The main screen's memory of the distance stream: the highest sequence number taken. */

@@ -19,6 +19,7 @@ import {
   type MarkerVisibilityStream,
   PHONE_BROADCAST_EVENTS,
   receiveMarkerVisibility,
+  type UnavailableDiag,
   type UnavailableReason,
 } from "@/lib/movement/broadcast";
 import {
@@ -37,7 +38,7 @@ import {
   type SessionChannel,
   type SessionChannelWithBroadcasts,
 } from "@/lib/session/channel";
-import { type CameraStartResult, type FrameResult, MarkerCamera } from "./markerCamera";
+import { type CameraStartResult, type FrameResult, MarkerCamera, type SearchCounts } from "./markerCamera";
 
 export type PhoneMovementStatusView =
   | "idle"
@@ -55,7 +56,14 @@ export type CameraLike = {
   stop: () => void;
   dispose: () => void;
   readonly running: boolean;
+  /** MarkerCamera's counts since its last start(); sent as diag with no_marker and no_baseline. */
+  readonly searchCounts?: SearchCounts;
+  readonly frameWidthCameraPx?: number | null;
+  readonly frameHeightCameraPx?: number | null;
 };
+
+/** Reasons that mean the search itself failed, so the camera's counts go with them. */
+const DIAG_REASONS: ReadonlySet<UnavailableReason> = new Set<UnavailableReason>(["no_marker", "no_baseline"]);
 
 export type PhoneMovementDeps = {
   nowMs: () => number;
@@ -126,6 +134,8 @@ export function createPhoneMovement(input: {
   let wantCamera = false;
   let needsRestart = false;
   let unavailable: UnavailableReason | null = null;
+  /** Taken once when unavailable was set, and resent unchanged with it. */
+  let unavailableDiag: UnavailableDiag | null = null;
   let baseline: StoredBaseline | null = null;
   let collecting: number[] = [];
   let collectStartedAtMs: number | null = null;
@@ -242,16 +252,38 @@ export function createPhoneMovement(input: {
     }
   }
 
+  /** The camera's counts for no_marker and no_baseline; null for other reasons or a camera without counts. */
+  function diagFor(reason: UnavailableReason): UnavailableDiag | null {
+    const counts = camera.searchCounts;
+    if (!DIAG_REASONS.has(reason) || counts === undefined) {
+      return null;
+    }
+    return {
+      frame_w: camera.frameWidthCameraPx ?? 0,
+      frame_h: camera.frameHeightCameraPx ?? 0,
+      half_searches: counts.half,
+      full_searches: counts.full,
+      rough_found: counts.roughFound,
+      refined: counts.refined,
+    };
+  }
+
+  function unavailablePayload(): { [key: string]: unknown } {
+    return unavailableDiag === null ? { reason: unavailable } : { reason: unavailable, diag: unavailableDiag };
+  }
+
   function markUnavailable(reason: UnavailableReason): void {
     if (unavailable !== null) {
       return;
     }
     unavailable = reason;
+    // Before stop(), while the counts are this run's.
+    unavailableDiag = diagFor(reason);
     wantCamera = false;
     needsRestart = false;
     camera.stop();
     lastUnavailableSentAtMs = deps.nowMs();
-    send(DISTANCE_UNAVAILABLE_EVENT, { reason });
+    send(DISTANCE_UNAVAILABLE_EVENT, unavailablePayload());
     emitView();
   }
 
@@ -359,7 +391,7 @@ export function createPhoneMovement(input: {
     if (unavailable !== null) {
       if (lastUnavailableSentAtMs === null || nowMs - lastUnavailableSentAtMs >= RESEND_INTERVAL_MS) {
         lastUnavailableSentAtMs = nowMs;
-        send(DISTANCE_UNAVAILABLE_EVENT, { reason: unavailable });
+        send(DISTANCE_UNAVAILABLE_EVENT, unavailablePayload());
       }
       return;
     }
@@ -407,6 +439,7 @@ export function createPhoneMovement(input: {
       return;
     }
     unavailable = null;
+    unavailableDiag = null;
     needsRestart = false;
     baseline = null;
     latestRatio = null;

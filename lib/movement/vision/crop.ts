@@ -9,6 +9,14 @@ import type { CameraPoint } from "./geometry";
 export const CROP_SIZE_FACTOR = 3;
 /** Until the marker is found, detection runs on a copy of the frame at this scale. */
 export const SEARCH_SCALE = 0.5;
+/**
+ * The fallback search reads the whole frame at full resolution, for a marker
+ * too small to decode at half scale (about 47 px at 3 m). Costly, so at most
+ * one this often.
+ */
+export const FULL_SEARCH_MIN_INTERVAL_MS = 500;
+
+export type SearchScale = 0.5 | 1;
 /** A crop smaller than this on either side is not worth reading. */
 export const MIN_CROP_CAMERA_PX = 16;
 
@@ -44,13 +52,34 @@ export function markerCrop(input: {
   return { leftCameraPx: left, topCameraPx: top, widthCameraPx: width, heightCameraPx: height };
 }
 
-/** The half-scale search image's size for a frame. */
+/** The search image's size for a frame: half scale unless asked for another. */
 export function searchImageSize(
   frameWidthCameraPx: number,
   frameHeightCameraPx: number,
+  scale: number = SEARCH_SCALE,
 ): { widthDetectionPx: number; heightDetectionPx: number } {
   return {
-    widthDetectionPx: Math.max(1, Math.round(frameWidthCameraPx * SEARCH_SCALE)),
-    heightDetectionPx: Math.max(1, Math.round(frameHeightCameraPx * SEARCH_SCALE)),
+    widthDetectionPx: Math.max(1, Math.round(frameWidthCameraPx * scale)),
+    heightDetectionPx: Math.max(1, Math.round(frameHeightCameraPx * scale)),
   };
+}
+
+/**
+ * The scale of the next whole-frame search while the marker is not tracked:
+ * half, full, half, full, one per search slot. A full search only after a
+ * half one, and only when the last full one was at least
+ * FULL_SEARCH_MIN_INTERVAL_MS ago; otherwise half.
+ */
+export function nextSearchScale(input: {
+  lastScale: SearchScale | null;
+  lastFullAtMs: number | null;
+  nowMs: number;
+}): SearchScale {
+  if (
+    input.lastScale === 0.5 &&
+    (input.lastFullAtMs === null || input.nowMs - input.lastFullAtMs >= FULL_SEARCH_MIN_INTERVAL_MS)
+  ) {
+    return 1;
+  }
+  return 0.5;
 }

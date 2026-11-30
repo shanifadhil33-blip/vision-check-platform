@@ -6,7 +6,7 @@
  * switch off. The marker cells come from constants, not from js-aruco2.
  */
 
-import { useEffect, useRef, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import {
   MAIN_PAUSE_LOST_BODY,
   MAIN_PAUSE_LOST_TITLE,
@@ -135,18 +135,86 @@ export default function MovementScreen(props: MovementScreenProps) {
       </MovementFrame>
     );
   }
-  const hold = props.view.hold;
-  let text: ReactNode = null;
-  if (hold === "waiting") {
-    text = <HoldText title={null} body={MAIN_WAITING_FOR_CAMERA} />;
-  } else if (hold === "paused-moved") {
-    text = <HoldText title={MAIN_PAUSE_MOVED_TITLE} body={mainPauseMovedBody(props.distanceMm)} />;
-  } else if (hold === "paused-lost") {
-    text = <HoldText title={MAIN_PAUSE_LOST_TITLE} body={MAIN_PAUSE_LOST_BODY} />;
-  }
   return (
     <MovementFrame view={props.view} devicePixelRatio={props.devicePixelRatio} area="content" background="page">
-      {text}
+      <FadingHold hold={props.view.hold} distanceMm={props.distanceMm} />
     </MovementFrame>
+  );
+}
+
+type Hold = DisplayMovementView["hold"];
+
+function holdText(hold: Hold, distanceMm: number): ReactNode {
+  if (hold === "waiting") {
+    return <HoldText title={null} body={MAIN_WAITING_FOR_CAMERA} />;
+  }
+  if (hold === "paused-moved") {
+    return <HoldText title={MAIN_PAUSE_MOVED_TITLE} body={mainPauseMovedBody(distanceMm)} />;
+  }
+  if (hold === "paused-lost") {
+    return <HoldText title={MAIN_PAUSE_LOST_TITLE} body={MAIN_PAUSE_LOST_BODY} />;
+  }
+  return null;
+}
+
+const FADE_MS = 200;
+
+/** Opacity only, 200 ms; none at all with prefers-reduced-motion: reduce. */
+export const FADE_CLASS = "transition-opacity duration-200 ease-out motion-reduce:transition-none";
+
+function prefersReducedMotion(): boolean {
+  return typeof window !== "undefined" && window.matchMedia?.("(prefers-reduced-motion: reduce)").matches === true;
+}
+
+/**
+ * The hold text fades in when the hold screen appears, and when the hold
+ * changes (waiting, moved, lost) the old text fades out before the new one
+ * fades in. Opacity only, so nothing on the screen moves.
+ */
+function useFadedHold(hold: Hold): { shown: Hold; visible: boolean } {
+  const [shown, setShown] = useState<Hold>(hold);
+  const [visible, setVisible] = useState(false);
+  const visibleRef = useRef(false);
+
+  useEffect(() => {
+    const frames: number[] = [];
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const show = (next: boolean) => {
+      visibleRef.current = next;
+      setVisible(next);
+    };
+    // Two frames, so the browser paints opacity 0 before the change to 1.
+    const afterPaint = (fn: () => void) => {
+      frames.push(requestAnimationFrame(() => frames.push(requestAnimationFrame(fn))));
+    };
+    const swapIn = (next: Hold) => {
+      setShown(next);
+      afterPaint(() => show(true));
+    };
+    if (hold === null) {
+      afterPaint(() => show(false));
+    } else if (!visibleRef.current || prefersReducedMotion()) {
+      afterPaint(() => swapIn(hold));
+    } else {
+      afterPaint(() => show(false));
+      timer = setTimeout(() => swapIn(hold), FADE_MS);
+    }
+    return () => {
+      frames.forEach((frame) => cancelAnimationFrame(frame));
+      if (timer !== null) {
+        clearTimeout(timer);
+      }
+    };
+  }, [hold]);
+
+  return { shown, visible };
+}
+
+export function FadingHold({ hold, distanceMm }: { hold: Hold; distanceMm: number }) {
+  const { shown, visible } = useFadedHold(hold);
+  return (
+    <div className={`${FADE_CLASS} ${visible && hold !== null ? "opacity-100" : "opacity-0"}`}>
+      {holdText(shown, distanceMm)}
+    </div>
   );
 }

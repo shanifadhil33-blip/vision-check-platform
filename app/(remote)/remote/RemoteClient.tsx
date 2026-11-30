@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useSyncExternalStore } from "react";
+import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import {
   PHONE_AT_MARK_BUTTON,
   PHONE_CONNECTED,
@@ -29,6 +29,8 @@ import {
   PHONE_STATUS_LOST,
 } from "@/lib/movement/wording";
 import { useSessionStore } from "@/lib/session/useSessionStore";
+import CameraView from "./movement/CameraView";
+import type { PhoneMovementView } from "./movement/phoneMovement";
 import { phoneLookAtScreen, phonePrompt, phoneWaitingLine } from "./remoteView";
 import {
   answer,
@@ -97,15 +99,85 @@ const DIRECTION_CELLS: readonly { direction: LandoltDirection; cell: string }[] 
 /** Phases after the tap in which the phone's own camera status is shown. */
 const MOVEMENT_STATUS_PHASES: ReadonlySet<string> = new Set(["at_mark", "waiting", "choosing", "sent", "send_failed"]);
 
-/** Movement detection only: the phone's camera status. Renders nothing with the switch off. */
-function MovementStatus({ snap }: { snap: RemoteSnapshot }) {
-  if (snap.movement === null || !MOVEMENT_STATUS_PHASES.has(snap.phase)) {
-    return null;
+const FADE_MS = 200;
+
+/** Opacity only, 200 ms; none at all when the phone asks for reduced motion. */
+export const FADE_CLASS = "transition-opacity duration-200 ease-out motion-reduce:transition-none";
+
+/**
+ * Two lines of text-lg (2 x 28 px), the longest line ("The camera isn’t
+ * available…") at 360 CSS px wide, and also the height of the restart
+ * button, so the box is the same height in every status.
+ */
+export const STATUS_BOX_CLASS = "h-14 w-full";
+
+function prefersReducedMotion(): boolean {
+  return typeof window !== "undefined" && window.matchMedia?.("(prefers-reduced-motion: reduce)").matches === true;
+}
+
+/**
+ * Keeps the last line on screen while it fades out; a new line fades in once
+ * the old one has gone. With reduced motion the swap is immediate.
+ */
+function useFadedLine(line: string | null): { shown: string | null; visible: boolean } {
+  const [shown, setShown] = useState<string | null>(line);
+  const [visible, setVisible] = useState(false);
+  const visibleRef = useRef(false);
+
+  useEffect(() => {
+    const frames: number[] = [];
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const show = (next: boolean) => {
+      visibleRef.current = next;
+      setVisible(next);
+    };
+    // Two frames, so the browser paints opacity 0 before the change to 1.
+    const afterPaint = (fn: () => void) => {
+      frames.push(requestAnimationFrame(() => frames.push(requestAnimationFrame(fn))));
+    };
+    const swapIn = (next: string) => {
+      setShown(next);
+      afterPaint(() => show(true));
+    };
+    if (line === null) {
+      afterPaint(() => show(false));
+    } else if (!visibleRef.current || prefersReducedMotion()) {
+      afterPaint(() => swapIn(line));
+    } else {
+      afterPaint(() => show(false));
+      timer = setTimeout(() => swapIn(line), FADE_MS);
+    }
+    return () => {
+      frames.forEach((frame) => cancelAnimationFrame(frame));
+      if (timer !== null) {
+        clearTimeout(timer);
+      }
+    };
+  }, [line]);
+
+  return { shown, visible };
+}
+
+function statusLine(status: PhoneMovementView["status"]): string | null {
+  if (status === "lost") {
+    return PHONE_STATUS_LOST;
   }
-  const status = snap.movement.status;
+  if (status === "go-back") {
+    return PHONE_STATUS_GO_BACK;
+  }
+  if (status === "unavailable") {
+    return PHONE_CAMERA_UNAVAILABLE;
+  }
+  return null;
+}
+
+/** The status line or the restart button, always in the same reserved box. */
+export function MovementStatusBox({ status }: { status: PhoneMovementView["status"] }) {
+  const line = statusLine(status);
+  const { shown, visible } = useFadedLine(line);
   if (status === "needs-restart") {
     return (
-      <div className="px-4 pt-2">
+      <div className={STATUS_BOX_CLASS}>
         <button
           type="button"
           onClick={() => {
@@ -118,22 +190,33 @@ function MovementStatus({ snap }: { snap: RemoteSnapshot }) {
       </div>
     );
   }
-  let line: string | null = null;
-  if (status === "lost") {
-    line = PHONE_STATUS_LOST;
-  } else if (status === "go-back") {
-    line = PHONE_STATUS_GO_BACK;
-  } else if (status === "unavailable") {
-    line = PHONE_CAMERA_UNAVAILABLE;
+  return (
+    <p role="status" aria-live="polite" className={`${STATUS_BOX_CLASS} text-center text-lg font-medium`}>
+      <span
+        aria-hidden={line === null}
+        className={`${FADE_CLASS} ${visible && line !== null ? "opacity-100" : "opacity-0"} ${
+          shown === PHONE_CAMERA_UNAVAILABLE ? "text-neutral-300" : "text-amber-300"
+        }`}
+      >
+        {shown ?? ""}
+      </span>
+    </p>
+  );
+}
+
+/**
+ * Movement detection only: the phone's camera view and its status, from the
+ * tap until the test ends. Renders nothing with the switch off.
+ */
+export function MovementStatus({ snap }: { snap: RemoteSnapshot }) {
+  if (snap.movement === null || !MOVEMENT_STATUS_PHASES.has(snap.phase)) {
+    return null;
   }
   return (
-    <p
-      role="status"
-      aria-live="polite"
-      className={`min-h-7 px-4 pt-2 text-center text-lg font-medium ${status === "unavailable" ? "text-neutral-300" : "text-amber-300"}`}
-    >
-      {line ?? ""}
-    </p>
+    <div className="flex flex-col items-center gap-2 px-4 pt-2">
+      <CameraView feed={snap.movement.feed} />
+      <MovementStatusBox status={snap.movement.status} />
+    </div>
   );
 }
 

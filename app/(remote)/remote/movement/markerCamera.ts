@@ -2,8 +2,9 @@
  * The phone's rear camera and its frame loop, for movement detection only.
  * Loaded by remoteController only when the phone's address has movement=1.
  * All the maths lives in lib/movement/vision; nothing here is saved or sent
- * except the one marker size per frame handed to onFrame. No picture leaves
- * this object.
+ * except the marker size and its four corner points per frame handed to
+ * onFrame. No picture leaves this object: the stream getter lets the phone
+ * show its own live view on its own screen, and nothing reads those pixels.
  *
  * Speed: until the marker is found, detection runs on a half-scale copy of
  * the frame, alternating with a full-resolution read of the whole frame (at
@@ -36,6 +37,12 @@ import { type GreyImage, refineQuad } from "@/lib/movement/vision/refine";
 export type FrameResult = {
   /** Refined marker side in camera px; null when not found or not refined. */
   sizeCameraPx: number | null;
+  /**
+   * The marker's four corners in full-frame camera px when this frame found
+   * it (refined when refinement worked, otherwise the detection's own); null
+   * when not found. Shown as the outline on the phone's camera view.
+   */
+  cornersCameraPx: readonly CameraPoint[] | null;
   /** performance.now() when the frame was processed. */
   atMs: number;
   /** Date.now() at the same moment. */
@@ -56,6 +63,31 @@ export type SearchCounts = {
   readonly cropFound: number;
   readonly refineFailed: number;
 };
+
+export type FrameOutcome = Pick<FrameResult, "sizeCameraPx" | "cornersCameraPx">;
+
+const NOT_FOUND: FrameOutcome = { sizeCameraPx: null, cornersCameraPx: null };
+
+/**
+ * What one processed frame reports: nothing when detection found no marker;
+ * the rough corners alone when refinement did not run or failed; the refined
+ * corners and their size when it worked. Uses only corners already computed.
+ */
+export function frameOutcome(
+  roughCornersCameraPx: readonly CameraPoint[] | null,
+  refinedCornersCameraPx: readonly CameraPoint[] | null,
+): FrameOutcome {
+  if (roughCornersCameraPx === null) {
+    return NOT_FOUND;
+  }
+  if (refinedCornersCameraPx === null) {
+    return { sizeCameraPx: null, cornersCameraPx: roughCornersCameraPx };
+  }
+  return {
+    sizeCameraPx: singleMarkerSizeCameraPx(refinedCornersCameraPx),
+    cornersCameraPx: refinedCornersCameraPx,
+  };
+}
 
 export type CameraStartResult =
   | { ok: true; widthCameraPx: number; heightCameraPx: number }
@@ -100,7 +132,7 @@ function greyFromRgba(rgba: Uint8ClampedArray, crop: CropRect): GreyImage {
 
 export class MarkerCamera {
   private video: VideoWithFrameCallback | null = null;
-  private stream: MediaStream | null = null;
+  private activeStream: MediaStream | null = null;
   private detector: MarkerDetector | null = null;
   /** One search canvas per scale, so alternating searches do not resize a canvas each time. */
   private halfSearchCanvas: HTMLCanvasElement | null = null;
@@ -127,6 +159,15 @@ export class MarkerCamera {
   /** A copy of the counts since the last start(). */
   get searchCounts(): SearchCounts {
     return { ...this.counts };
+  }
+
+  /**
+   * The stream this camera already opened, for the phone's own on-screen
+   * view; null while stopped. Read only: the view shows it and never reads
+   * its pixels.
+   */
+  get stream(): MediaStream | null {
+    return this.activeStream;
   }
 
   /** The latest frame's videoWidth since the last start(); null before the first frame. */
@@ -187,7 +228,7 @@ export class MarkerCamera {
       stream.getTracks().forEach((track) => track.stop());
       return { ok: false, reason: "camera_error" };
     }
-    this.stream = stream;
+    this.activeStream = stream;
     try {
       const track = stream.getVideoTracks()[0];
       if (track === undefined) {
@@ -296,9 +337,14 @@ export class MarkerCamera {
       return;
     }
     try {
-      const sizeCameraPx = this.processFrame();
-      if (sizeCameraPx !== undefined) {
-        this.onFrame({ sizeCameraPx, atMs: performance.now(), atEpochMs: Date.now() });
+      const outcome = this.processFrame();
+      if (outcome !== undefined) {
+        this.onFrame({
+          sizeCameraPx: outcome.sizeCameraPx,
+          cornersCameraPx: outcome.cornersCameraPx,
+          atMs: performance.now(),
+          atEpochMs: Date.now(),
+        });
       }
     } catch (error) {
       console.error(error);
@@ -307,8 +353,8 @@ export class MarkerCamera {
     this.schedule();
   }
 
-  /** The refined size, null when not found, undefined when there was no new frame. */
-  private processFrame(): number | null | undefined {
+  /** The frame's size and corners (see frameOutcome); undefined when there was no new frame. */
+  private processFrame(): FrameOutcome | undefined {
     const video = this.video;
     const detector = this.detector;
     if (video === null || detector === null || video.readyState < 2 || video.currentTime === this.lastVideoTime) {
@@ -351,7 +397,7 @@ export class MarkerCamera {
       }
       // Lost from the crop: back to the whole-frame search (half scale first) on the next frame.
       this.tracked = null;
-      return null;
+      return NOT_FOUND;
     }
 
     const nowMs = performance.now();
@@ -383,7 +429,7 @@ export class MarkerCamera {
     }
     const searchCtx = search.getContext("2d", { willReadFrequently: true });
     if (searchCtx === null) {
-      return null;
+      return NOT_FOUND;
     }
     searchCtx.drawImage(video, 0, 0, widthDetectionPx, heightDetectionPx);
     const searchRgba = searchCtx.getImageData(0, 0, widthDetectionPx, heightDetectionPx).data;
@@ -394,13 +440,13 @@ export class MarkerCamera {
       originYCameraPx: 0,
     });
     if (rough === null) {
-      return null;
+      return NOT_FOUND;
     }
     this.counts.roughFound += 1;
     const roughSize = singleMarkerSizeCameraPx(rough);
     const roughCentre = quadCentre(rough);
     if (roughSize === null || roughCentre === null) {
-      return null;
+      return frameOutcome(rough, null);
     }
     const crop = markerCrop({
       centre: roughCentre,
@@ -409,11 +455,11 @@ export class MarkerCamera {
       frameHeightCameraPx,
     });
     if (crop === null) {
-      return null;
+      return frameOutcome(rough, null);
     }
     const rgba = this.readCrop(video, crop);
     if (rgba === null) {
-      return null;
+      return frameOutcome(rough, null);
     }
     return this.refineAndTrack(rough, greyFromRgba(rgba, crop));
   }
@@ -431,7 +477,7 @@ export class MarkerCamera {
     return marker === undefined ? null : marker.rawCorners;
   }
 
-  private refineAndTrack(rough: CameraPoint[], crop: GreyImage): number | null {
+  private refineAndTrack(rough: CameraPoint[], crop: GreyImage): FrameOutcome {
     const refined = refineQuad(crop, rough, { cellsAcross: MARKER_CELLS_ACROSS });
     const corners = refined?.corners ?? rough;
     const centre = quadCentre(corners);
@@ -443,10 +489,10 @@ export class MarkerCamera {
     }
     if (refined === null) {
       this.counts.refineFailed += 1;
-      return null;
+      return frameOutcome(rough, null);
     }
     this.counts.refined += 1;
-    return singleMarkerSizeCameraPx(refined.corners);
+    return frameOutcome(rough, refined.corners);
   }
 
   /** Reads only the crop's pixels, at full resolution. */
@@ -488,8 +534,8 @@ export class MarkerCamera {
     }
     this.frameHandle = null;
     this.animationHandle = null;
-    this.stream?.getTracks().forEach((track) => track.stop());
-    this.stream = null;
+    this.activeStream?.getTracks().forEach((track) => track.stop());
+    this.activeStream = null;
     if (video !== null) {
       video.srcObject = null;
     }

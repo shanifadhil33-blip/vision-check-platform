@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import type { CameraPoint } from "@/lib/movement/vision/geometry";
 import type { CameraStartResult, FrameResult, SearchCounts } from "./markerCamera";
 import { createPhoneMovement, type PhoneMovementDeps, type PhoneMovementStatusView } from "./phoneMovement";
 
@@ -77,8 +78,8 @@ function harness(
     sent,
     views,
     storage,
-    frame(sizeCameraPx: number | null) {
-      onFrame!({ sizeCameraPx, atMs: nowMs, atEpochMs: Date.UTC(2026, 10, 11) + nowMs });
+    frame(sizeCameraPx: number | null, cornersCameraPx: readonly CameraPoint[] | null = null) {
+      onFrame!({ sizeCameraPx, cornersCameraPx, atMs: nowMs, atEpochMs: Date.UTC(2026, 10, 11) + nowMs });
     },
     advance(ms: number) {
       nowMs += ms;
@@ -306,5 +307,53 @@ describe("phone movement: hidden page, reload, phase changes", () => {
     h.phone.phaseChanged("go_to_mark");
     expect(h.camera.running).toBe(false);
     expect(h.phone.view().status).toBe("idle");
+  });
+});
+
+describe("phone movement: the camera view's feed", () => {
+  const CORNERS = [
+    { xCameraPx: 1000, yCameraPx: 1800 },
+    { xCameraPx: 1047, yCameraPx: 1800 },
+    { xCameraPx: 1047, yCameraPx: 1847 },
+    { xCameraPx: 1000, yCameraPx: 1847 },
+  ];
+
+  it("carries the frame's corners when found and none when not, and tells the view after each frame", async () => {
+    const h = harness();
+    h.phone.tapAtMark();
+    await flush();
+    const feed = h.phone.view().feed;
+    let updates = 0;
+    const unsubscribe = feed.subscribe(() => {
+      updates += 1;
+    });
+    h.frame(47, CORNERS);
+    expect(feed.latest().cornersCameraPx).toBe(CORNERS);
+    expect(updates).toBe(1);
+    h.frame(null, null);
+    expect(feed.latest().cornersCameraPx).toBeNull();
+    expect(updates).toBe(2);
+    unsubscribe();
+    h.frame(47, CORNERS);
+    expect(updates).toBe(2);
+  });
+
+  it("a stopped camera shows no outline, whatever its last frame found", async () => {
+    const h = harness();
+    h.phone.tapAtMark();
+    await flush();
+    h.frame(47, CORNERS);
+    h.phone.phaseChanged("complete");
+    expect(h.camera.running).toBe(false);
+    expect(h.phone.view().feed.latest().cornersCameraPx).toBeNull();
+  });
+
+  it("the feed is one object for the life of the phone's movement state", async () => {
+    const h = harness();
+    const before = h.phone.view().feed;
+    h.phone.tapAtMark();
+    await flush();
+    h.advance(3000);
+    expect(h.phone.view().feed).toBe(before);
   });
 });

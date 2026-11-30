@@ -38,6 +38,7 @@ import {
   type SessionChannel,
   type SessionChannelWithBroadcasts,
 } from "@/lib/session/channel";
+import type { CameraPoint } from "@/lib/movement/vision/geometry";
 import { type CameraStartResult, type FrameResult, MarkerCamera, type SearchCounts } from "./markerCamera";
 
 export type PhoneMovementStatusView =
@@ -49,7 +50,26 @@ export type PhoneMovementStatusView =
   | "unavailable"
   | "needs-restart";
 
-export type PhoneMovementView = { status: PhoneMovementStatusView };
+/**
+ * What the phone's own camera view shows: the stream the camera already
+ * opened, and the marker's corners from the latest processed frame. Nothing
+ * in it is sent or saved; it only drives the view on this phone's screen.
+ */
+export type CameraFeedFrame = {
+  readonly stream: MediaStream | null;
+  readonly cornersCameraPx: readonly CameraPoint[] | null;
+  readonly frameWidthCameraPx: number | null;
+  readonly frameHeightCameraPx: number | null;
+};
+
+/** Same object for the life of the phone's movement state, so the view keeps one subscription. */
+export type CameraFeed = {
+  latest: () => CameraFeedFrame;
+  /** Called after each processed frame and each status update; returns the unsubscribe. */
+  subscribe: (listener: () => void) => () => void;
+};
+
+export type PhoneMovementView = { status: PhoneMovementStatusView; feed: CameraFeed };
 
 export type CameraLike = {
   start: () => Promise<CameraStartResult>;
@@ -60,6 +80,8 @@ export type CameraLike = {
   readonly searchCounts?: SearchCounts;
   readonly frameWidthCameraPx?: number | null;
   readonly frameHeightCameraPx?: number | null;
+  /** MarkerCamera's open stream, shown by the phone's camera view. */
+  readonly stream?: MediaStream | null;
 };
 
 /** Reasons that mean the search itself failed, so the camera's counts go with them. */
@@ -156,6 +178,30 @@ export function createPhoneMovement(input: {
   let markerHiddenAtMs: number | null = null;
   /** The main screen put the hidden marker back; when heard. */
   let markerShownAtMs: number | null = null;
+  /** The latest processed frame's corners, for the on-screen outline only. */
+  let latestCornersCameraPx: readonly CameraPoint[] | null = null;
+  const feedListeners = new Set<() => void>();
+  const feed: CameraFeed = {
+    latest: () => ({
+      stream: camera.stream ?? null,
+      // A stopped camera shows no outline, whatever its last frame found.
+      cornersCameraPx: camera.running ? latestCornersCameraPx : null,
+      frameWidthCameraPx: camera.frameWidthCameraPx ?? null,
+      frameHeightCameraPx: camera.frameHeightCameraPx ?? null,
+    }),
+    subscribe: (listener) => {
+      feedListeners.add(listener);
+      return () => {
+        feedListeners.delete(listener);
+      };
+    },
+  };
+
+  function notifyFeed(): void {
+    for (const listener of feedListeners) {
+      listener();
+    }
+  }
 
   const tickHandle = deps.setInterval(() => tick(), TICK_MS);
   const removeVisibilityListener = deps.addVisibilityListener(onVisibilityChange);
@@ -180,8 +226,10 @@ export function createPhoneMovement(input: {
     const next = status();
     if (next !== lastView) {
       lastView = next;
-      input.onView({ status: next });
+      input.onView({ status: next, feed });
     }
+    // Every frame and every camera start or stop passes through here, so the view's stream and outline follow.
+    notifyFeed();
   }
 
   function send(event: string, payload: { [key: string]: unknown }): void {
@@ -294,6 +342,7 @@ export function createPhoneMovement(input: {
     const generation = ++startGeneration;
     needsRestart = false;
     stoppedByHidden = false;
+    latestCornersCameraPx = null;
     if (baseline === null) {
       collecting = [];
       collectStartedAtMs = deps.nowMs();
@@ -334,6 +383,7 @@ export function createPhoneMovement(input: {
   function restartWithoutTap(): void {
     const generation = ++startGeneration;
     stoppedByHidden = false;
+    latestCornersCameraPx = null;
     if (baseline === null) {
       collecting = [];
       collectStartedAtMs = deps.nowMs();
@@ -360,6 +410,7 @@ export function createPhoneMovement(input: {
     if (disposed || unavailable !== null || !wantCamera) {
       return;
     }
+    latestCornersCameraPx = result.cornersCameraPx;
     const sizeCameraPx = result.sizeCameraPx;
     if (sizeCameraPx !== null) {
       lastFoundAtMs = result.atMs;
@@ -510,12 +561,13 @@ export function createPhoneMovement(input: {
     tapAtMark,
     restartFromButton,
     phaseChanged,
-    view: () => ({ status: status() }),
+    view: () => ({ status: status(), feed }),
     dispose() {
       disposed = true;
       deps.clearInterval(tickHandle);
       removeVisibilityListener();
       camera.dispose();
+      feedListeners.clear();
     },
     tick,
   };

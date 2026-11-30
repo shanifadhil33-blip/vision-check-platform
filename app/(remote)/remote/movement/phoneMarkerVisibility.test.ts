@@ -54,7 +54,7 @@ function harness() {
     framesFor(ms: number, sizeCameraPx: number | null) {
       for (let elapsed = 0; elapsed < ms; elapsed += 50) {
         nowMs += 50;
-        onFrame!({ sizeCameraPx, atMs: nowMs, atEpochMs: Date.UTC(2026, 10, 11) + nowMs });
+        onFrame!({ sizeCameraPx, cornersCameraPx: null, atMs: nowMs, atEpochMs: Date.UTC(2026, 10, 11) + nowMs });
       }
       phone.tick();
     },

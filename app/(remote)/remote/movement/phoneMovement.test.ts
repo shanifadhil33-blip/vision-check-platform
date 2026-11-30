@@ -176,11 +176,21 @@ describe("phone movement: giving up", () => {
   });
 
   const COUNTS: CameraCounts = {
-    searchCounts: { half: 26, full: 17, roughFound: 0, refined: 0 },
+    searchCounts: { half: 26, full: 17, roughFound: 0, refined: 0, cropAttempts: 0, cropFound: 0, refineFailed: 0 },
     frameWidthCameraPx: 2160,
     frameHeightCameraPx: 3840,
   };
-  const DIAG = { frame_w: 2160, frame_h: 3840, half_searches: 26, full_searches: 17, rough_found: 0, refined: 0 };
+  const DIAG = {
+    frame_w: 2160,
+    frame_h: 3840,
+    half_searches: 26,
+    full_searches: 17,
+    rough_found: 0,
+    refined: 0,
+    crop_attempts: 0,
+    crop_found: 0,
+    refine_failed: 0,
+  };
 
   it("no marker after 10 s sends diag with the camera's counts, and resends the same diag", async () => {
     const h = harness({ counts: COUNTS });
@@ -196,7 +206,12 @@ describe("phone movement: giving up", () => {
   });
 
   it("no baseline after 20 s (marker seen, too few refined frames) sends diag too", async () => {
-    const h = harness({ counts: { ...COUNTS, searchCounts: { half: 40, full: 20, roughFound: 12, refined: 5 } } });
+    const h = harness({
+      counts: {
+        ...COUNTS,
+        searchCounts: { half: 40, full: 20, roughFound: 12, refined: 5, cropAttempts: 9, cropFound: 4, refineFailed: 7 },
+      },
+    });
     h.phone.tapAtMark();
     await flush();
     h.framesFor(250, 91);
@@ -206,7 +221,17 @@ describe("phone movement: giving up", () => {
         "distance_unavailable",
         {
           reason: "no_baseline",
-          diag: { frame_w: 2160, frame_h: 3840, half_searches: 40, full_searches: 20, rough_found: 12, refined: 5 },
+          diag: {
+            frame_w: 2160,
+            frame_h: 3840,
+            half_searches: 40,
+            full_searches: 20,
+            rough_found: 12,
+            refined: 5,
+            crop_attempts: 9,
+            crop_found: 4,
+            refine_failed: 7,
+          },
         },
       ],
     ]);

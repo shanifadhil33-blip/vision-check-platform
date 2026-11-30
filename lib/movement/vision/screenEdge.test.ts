@@ -6,19 +6,20 @@ import { refineQuad } from "./refine";
 import { greyToRgba, markerRects, renderGrey } from "./synthetic";
 
 /**
- * The main screen puts the marker 24 CSS px from the window's right edge. At
- * 4.176 CSS px per mm and DPR 1.5 a cell is 78 device px = 52 CSS px, so only
- * 24 / 52 = 0.46 of a cell of white is visible on the right before a dark
- * screen bezel. Marker 0 at 3 m is about 11.4 camera px per cell.
+ * The main screen keeps the marker's whole one-cell white quiet zone inside
+ * the window, then 24 CSS px of page before the window edge (markerSlot.ts).
+ * The page can be dark, so the worst case is exactly one cell of white on the
+ * right and dark beyond it: page, then screen bezel. Marker 0 at 3 m is about
+ * 11.4 camera px per cell.
  */
-describe("marker beside a dark bezel, 0.46 cell of white on its right", () => {
+describe("marker beside a dark page and bezel, its one-cell quiet zone white", () => {
   it("is found and refined to within 0.1 px of its true side", () => {
     const cellCameraPx = 11.4;
     const leftCameraPx = 40.3;
     const topCameraPx = 30.6;
     const sideCameraPx = cellCameraPx * MARKER_CELLS_ACROSS;
     const rects = markerRects(MOVEMENT_MARKER_ID, leftCameraPx, topCameraPx, cellCameraPx);
-    const bezelLeftCameraPx = leftCameraPx + sideCameraPx + (24 / 52) * cellCameraPx;
+    const bezelLeftCameraPx = leftCameraPx + sideCameraPx + cellCameraPx;
     const widthCameraPx = 160;
     const heightCameraPx = 160;
     const image = renderGrey({

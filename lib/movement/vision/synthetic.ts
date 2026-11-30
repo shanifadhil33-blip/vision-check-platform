@@ -110,6 +110,30 @@ export function markerRects(
   };
 }
 
+/**
+ * 3 x 3 box blur: each pixel becomes the mean of itself and its eight
+ * neighbours. At the image border, neighbours outside are taken from the
+ * nearest edge pixel. Origin and size are unchanged.
+ */
+export function boxBlur3x3(image: GreyImage): GreyImage {
+  const { widthCameraPx: width, heightCameraPx: height } = image;
+  const at = (row: number, col: number): number =>
+    image.values[Math.min(height - 1, Math.max(0, row)) * width + Math.min(width - 1, Math.max(0, col))] ?? 255;
+  const values = new Float32Array(width * height);
+  for (let row = 0; row < height; row += 1) {
+    for (let col = 0; col < width; col += 1) {
+      let sum = 0;
+      for (let dRow = -1; dRow <= 1; dRow += 1) {
+        for (let dCol = -1; dCol <= 1; dCol += 1) {
+          sum += at(row + dRow, col + dCol);
+        }
+      }
+      values[row * width + col] = sum / 9;
+    }
+  }
+  return { ...image, values };
+}
+
 export function greyToRgba(image: GreyImage): Uint8ClampedArray {
   const rgba = new Uint8ClampedArray(image.widthCameraPx * image.heightCameraPx * 4);
   for (let i = 0; i < image.values.length; i += 1) {

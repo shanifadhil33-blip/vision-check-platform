@@ -265,6 +265,9 @@ export function createPhoneMovement(input: {
       full_searches: counts.full,
       rough_found: counts.roughFound,
       refined: counts.refined,
+      crop_attempts: counts.cropAttempts,
+      crop_found: counts.cropFound,
+      refine_failed: counts.refineFailed,
     };
   }
 

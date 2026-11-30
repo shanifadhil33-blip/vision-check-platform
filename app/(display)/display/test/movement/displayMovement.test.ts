@@ -118,6 +118,26 @@ describe("main screen movement: waiting for the baseline", () => {
     ]);
   });
 
+  it("a phone no_baseline with the three new counts saves them inside phone_diag", () => {
+    const h = harness();
+    h.movement.planLetter(9);
+    const diag = {
+      frame_w: 2160,
+      frame_h: 3840,
+      half_searches: 46,
+      full_searches: 20,
+      rough_found: 33,
+      refined: 15,
+      crop_attempts: 120,
+      crop_found: 98,
+      refine_failed: 18,
+    };
+    h.movement.receive("distance_unavailable", { reason: "no_baseline", diag });
+    expect(h.recorded.events.filter(([type]) => type === "movement_unavailable")).toEqual([
+      ["movement_unavailable", { reason: "no_baseline", source: "phone", phone_diag: diag }],
+    ]);
+  });
+
   it("a phone reason without diag, or with a malformed one, saves no phone_diag key", () => {
     const h = harness();
     h.movement.planLetter(9);
@@ -177,7 +197,8 @@ describe("main screen movement: between letters", () => {
     const h = harness();
     h.movement.receive("distance_baseline", { baselinePx: 91, frames: 30 });
     h.readingsFor(1000, 1);
-    expect(shown(h.movement.planLetter(9)).layout).toBe("side-by-side");
+    // 6/38 at 3 m: 5L + 48 = 622.8 <= 764 CSS px of content. 6/48 (771.7) no longer fits beside the full quiet zone.
+    expect(shown(h.movement.planLetter(8)).layout).toBe("side-by-side");
   });
 });
 

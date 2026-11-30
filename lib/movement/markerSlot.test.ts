@@ -21,37 +21,71 @@ describe("marker slot", () => {
     expect(slot.quietZoneDevicePx).toBe(78);
   });
 
-  it("sits 24 CSS px in from the right edge, vertically centred, on whole device pixels", () => {
+  it("sits one quiet-zone cell plus 24 CSS px in from the right edge, vertically centred, on whole device pixels", () => {
     const slot = markerSlot(WINDOW);
-    // 1920 - 36 - 624 = 1260 device px; (877 - 624) / 2 = 126.5, rounded to 127.
-    expect(slot.leftDevicePx).toBe(1260);
-    expect(slot.leftCssPx).toBe(840);
+    // Right gap = 78 + 36 = 114 device px = 52 + 24 = 76 CSS px.
+    expect(slot.rightGapDevicePx).toBe(114);
+    // 1920 - 114 - 624 = 1182 device px = 788 CSS px; (877 - 624) / 2 = 126.5, rounded to 127.
+    expect(slot.leftDevicePx).toBe(1182);
+    expect(slot.leftCssPx).toBe(788);
     expect(slot.topDevicePx).toBe(127);
-    expect(slot.leftCssPx + slot.sideCssPx + 24).toBe(1280);
-    // Content area = 1280 - (416 + 48).
-    expect(slot.contentWidthCssPx).toBe(816);
+    expect(slot.leftCssPx + slot.sideCssPx + 76).toBe(1280);
+    // Content area = 1280 - (416 + 76 + 24).
+    expect(slot.contentWidthCssPx).toBe(764);
+  });
+
+  it("the whole quiet zone is inside the window, with 24 CSS px of page beyond it", () => {
+    const slot = markerSlot(WINDOW);
+    const windowWidthDevicePx = 1280 * 1.5;
+    const windowHeightDevicePx = Math.floor(585 * 1.5);
+    const quietRightDevicePx = slot.leftDevicePx + slot.sideDevicePx + slot.quietZoneDevicePx;
+    // 1182 + 624 + 78 = 1884 device px; 1920 - 1884 = 36 device px = 24 CSS px of page.
+    expect(quietRightDevicePx).toBe(1884);
+    expect(windowWidthDevicePx - quietRightDevicePx).toBe(36);
+    // Top and bottom: 127 - 78 = 49 >= 0; 127 + 624 + 78 = 829 <= 877.
+    expect(slot.topDevicePx - slot.quietZoneDevicePx).toBe(49);
+    expect(slot.topDevicePx + slot.sideDevicePx + slot.quietZoneDevicePx).toBe(829);
+    expect(829).toBeLessThanOrEqual(windowHeightDevicePx);
+  });
+
+  it("the drawn side does not depend on where the marker sits", () => {
+    const narrow = markerSlot({ ...WINDOW, viewportWidthCssPx: 1000 });
+    const wide = markerSlot(WINDOW);
+    expect(narrow.drawnSideMm).toBe(wide.drawnSideMm);
+    expect(narrow.sideDevicePx).toBe(624);
+    expect(narrow.leftDevicePx).toBe(wide.leftDevicePx - 420);
   });
 });
 
 describe("letter beside the marker or between letters", () => {
   const slot = markerSlot(WINDOW);
 
-  it("3 m, 6/48: side by side", () => {
-    // L = 34.659 mm = 144.74 CSS px; 5L + 48 = 771.7 <= 816; max(416, 224.7) + 48 = 464 <= 585.
-    expect(letterLayout({ slot, viewportHeightCssPx: 585, letterHeightCssPx: letterCssPx(9, 3000) })).toBe(
-      "side-by-side",
+  it("3 m: 6/12 to 6/38 side by side, 6/48 and 6/60 between letters", () => {
+    // 5L + 48 <= 764: 6/38 L = 27.530 mm = 114.97 CSS px, 622.8 fits; 6/48 L = 34.659 mm = 144.74 CSS px, 771.7 does not.
+    const layouts = [3, 4, 5, 6, 7, 8, 9, 10].map((stepIndex) =>
+      letterLayout({ slot, viewportHeightCssPx: 585, letterHeightCssPx: letterCssPx(stepIndex, 3000) }),
     );
+    expect(layouts).toEqual([
+      "side-by-side",
+      "side-by-side",
+      "side-by-side",
+      "side-by-side",
+      "side-by-side",
+      "side-by-side",
+      "between-letters",
+      "between-letters",
+    ]);
   });
 
   it("3 m, 6/60: between letters", () => {
-    // L = 43.634 mm = 182.21 CSS px; 5L + 48 = 959.1 > 816.
+    // L = 43.634 mm = 182.21 CSS px; 5L + 48 = 959.1 > 764.
     expect(letterLayout({ slot, viewportHeightCssPx: 585, letterHeightCssPx: letterCssPx(10, 3000) })).toBe(
       "between-letters",
     );
   });
 
   it("2 m, 6/60: side by side", () => {
-    // L = 29.089 mm = 121.48 CSS px; 5L + 48 = 655.4 <= 816.
+    // L = 29.089 mm = 121.48 CSS px; 5L + 48 = 655.4 <= 764.
     expect(letterLayout({ slot, viewportHeightCssPx: 585, letterHeightCssPx: letterCssPx(10, 2000) })).toBe(
       "side-by-side",
     );

@@ -127,4 +127,27 @@ describe("unavailable diag", () => {
   it("a bad reason is still refused, diag or not", () => {
     expect(parseUnavailableBroadcast({ reason: "<script>", diag: DIAG })).toBeNull();
   });
+
+  const NEW_COUNTS = { crop_attempts: 120, crop_found: 98, refine_failed: 18 };
+
+  it("the three new counts pass through when they are non-negative integers", () => {
+    expect(parseUnavailableBroadcast({ reason: "no_baseline", diag: { ...DIAG, ...NEW_COUNTS } })).toEqual({
+      reason: "no_baseline",
+      diag: { ...DIAG, ...NEW_COUNTS },
+    });
+  });
+
+  it("a malformed new count is dropped on its own; the old six and the other new ones stay", () => {
+    for (const bad of [-1, 2.5, "98", null, Number.NaN]) {
+      expect(
+        parseUnavailableBroadcast({ reason: "no_baseline", diag: { ...DIAG, ...NEW_COUNTS, crop_found: bad } }),
+      ).toEqual({ reason: "no_baseline", diag: { ...DIAG, crop_attempts: 120, refine_failed: 18 } });
+    }
+  });
+
+  it("the new counts never rescue a diag whose old six are malformed", () => {
+    expect(
+      parseUnavailableBroadcast({ reason: "no_marker", diag: { ...DIAG, ...NEW_COUNTS, refined: -1 } }),
+    ).toEqual({ reason: "no_marker" });
+  });
 });

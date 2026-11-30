@@ -58,6 +58,12 @@ export type UnavailableDiag = {
   full_searches: number;
   rough_found: number;
   refined: number;
+  /** Frames read through the tracking crop; absent from phones before this field. */
+  crop_attempts?: number;
+  /** Of those, frames whose crop found the marker. */
+  crop_found?: number;
+  /** Frames whose rough corners did not refine. */
+  refine_failed?: number;
 };
 
 export const UNAVAILABLE_DIAG_KEYS = [
@@ -68,6 +74,17 @@ export const UNAVAILABLE_DIAG_KEYS = [
   "rough_found",
   "refined",
 ] as const satisfies readonly (keyof UnavailableDiag)[];
+
+/** Optional counts: each kept when it is a non-negative integer, dropped on its own otherwise. */
+export const UNAVAILABLE_DIAG_OPTIONAL_KEYS = [
+  "crop_attempts",
+  "crop_found",
+  "refine_failed",
+] as const satisfies readonly (keyof UnavailableDiag)[];
+
+function isCount(value: unknown): value is number {
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
+}
 
 /** diag is present only when the phone sent one and all six values are non-negative integers. */
 export type UnavailableBroadcast = { reason: UnavailableReason; diag?: UnavailableDiag };
@@ -146,7 +163,10 @@ export function parseUnavailableBroadcast(value: unknown): UnavailableBroadcast 
   return diag === null ? { reason: reason as UnavailableReason } : { reason: reason as UnavailableReason, diag };
 }
 
-/** The six counts, or null when absent or anything in them is malformed. Extra keys are dropped. */
+/**
+ * The six required counts, or null when absent or any of them is malformed.
+ * The three optional counts are kept only when well formed; unknown keys are dropped.
+ */
 export function parseUnavailableDiag(value: unknown): UnavailableDiag | null {
   if (!isRecord(value)) {
     return null;
@@ -154,10 +174,16 @@ export function parseUnavailableDiag(value: unknown): UnavailableDiag | null {
   const diag: Partial<UnavailableDiag> = {};
   for (const key of UNAVAILABLE_DIAG_KEYS) {
     const count = value[key];
-    if (typeof count !== "number" || !Number.isSafeInteger(count) || count < 0) {
+    if (!isCount(count)) {
       return null;
     }
     diag[key] = count;
+  }
+  for (const key of UNAVAILABLE_DIAG_OPTIONAL_KEYS) {
+    const count = value[key];
+    if (isCount(count)) {
+      diag[key] = count;
+    }
   }
   return diag as UnavailableDiag;
 }

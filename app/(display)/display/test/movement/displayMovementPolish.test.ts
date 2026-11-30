@@ -176,7 +176,8 @@ describe("main screen movement: marker_visibility to the phone", () => {
     const side = harness();
     side.movement.receive("distance_baseline", { baselinePx: 91, frames: 30 });
     side.readingsFor(1000, 1);
-    const sidePlan = shown(side.movement.planLetter(9));
+    // 6/38 at 3 m is side by side; 6/48 no longer fits beside the full quiet zone.
+    const sidePlan = shown(side.movement.planLetter(8));
     expect(sidePlan.layout).toBe("side-by-side");
     side.movement.letterShown(sidePlan);
     expect(side.visibility()).toEqual([]);

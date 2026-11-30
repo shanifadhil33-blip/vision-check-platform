@@ -33,6 +33,8 @@ export type RefineOptions = {
   /** Cells across the whole marker including its black border (8 for ARUCO_MIP_36h12). */
   cellsAcross: number;
   iterations?: number;
+  /** Outward edge search as a fraction of a cell; OUTWARD_SEARCH_CELL_FRACTION when omitted. */
+  outwardCellFraction?: number;
 };
 
 export type RefinedQuad = {
@@ -46,11 +48,11 @@ const MIN_SEARCH_RADIUS_CAMERA_PX = 2;
 /** Into the marker: its black border is a full cell wide. */
 const INWARD_SEARCH_CELL_FRACTION = 0.6;
 /**
- * Out of the marker: the main screen's 24 CSS px right margin can leave as
- * little as 0.46 of a cell of white before a dark bezel, so the window must
- * stop short of that.
+ * Out of the marker: the main screen keeps the whole one-cell white quiet
+ * zone inside the window (markerSlot.ts), so 0.6 of a cell outward stays on
+ * white on every side.
  */
-const OUTWARD_SEARCH_CELL_FRACTION = 0.3;
+export const OUTWARD_SEARCH_CELL_FRACTION = 0.6;
 const SIDE_MARGIN_FRACTION = 0.12;
 const MIN_EDGE_POINTS = 5;
 const MAX_EDGE_POINTS = 200;
@@ -162,7 +164,7 @@ export function refineQuad(
     );
     const outwardRadiusCameraPx = Math.max(
       MIN_SEARCH_RADIUS_CAMERA_PX,
-      OUTWARD_SEARCH_CELL_FRACTION * cellCameraPx,
+      (options.outwardCellFraction ?? OUTWARD_SEARCH_CELL_FRACTION) * cellCameraPx,
     );
 
     const lines: CameraLine[] = [];

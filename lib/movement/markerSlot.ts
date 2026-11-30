@@ -24,7 +24,12 @@ export type MarkerSlot = {
   topDevicePx: number;
   /** One cell of white around the marker. */
   quietZoneDevicePx: number;
-  /** Window width minus the marker and its two margins. */
+  /**
+   * From the marker's own right edge to the window's right edge: the whole
+   * quiet zone plus MARKER_SLOT_MARGIN_CSS_PX of page, in device px.
+   */
+  rightGapDevicePx: number;
+  /** Window width minus the marker, the right gap (quiet zone plus margin) and the left margin. */
   contentWidthCssPx: number;
 };
 
@@ -42,8 +47,10 @@ export function snappedMarkerSize(
 }
 
 /**
- * Right edge of the window, MARKER_SLOT_MARGIN_CSS_PX in from it, vertically
- * centred. Positions are whole device pixels so every cell edge is crisp.
+ * At the right edge of the window, vertically centred. Between the marker's
+ * own edge and the window edge lie its whole one-cell white quiet zone and
+ * then MARKER_SLOT_MARGIN_CSS_PX of page, so none of the quiet zone is cut
+ * off. Positions are whole device pixels so every cell edge is crisp.
  */
 export function markerSlot(input: {
   viewportWidthCssPx: number;
@@ -56,7 +63,9 @@ export function markerSlot(input: {
   const windowWidthDevicePx = Math.floor(input.viewportWidthCssPx * dpr);
   const windowHeightDevicePx = Math.floor(input.viewportHeightCssPx * dpr);
   const marginDevicePx = Math.round(MARKER_SLOT_MARGIN_CSS_PX * dpr);
-  const leftDevicePx = windowWidthDevicePx - marginDevicePx - size.sideDevicePx;
+  const quietZoneDevicePx = size.cellDevicePx;
+  const rightGapDevicePx = quietZoneDevicePx + marginDevicePx;
+  const leftDevicePx = windowWidthDevicePx - rightGapDevicePx - size.sideDevicePx;
   const topDevicePx = Math.round((windowHeightDevicePx - size.sideDevicePx) / 2);
   const sideCssPx = size.sideDevicePx / dpr;
   return {
@@ -68,8 +77,10 @@ export function markerSlot(input: {
     topCssPx: topDevicePx / dpr,
     leftDevicePx,
     topDevicePx,
-    quietZoneDevicePx: size.cellDevicePx,
-    contentWidthCssPx: input.viewportWidthCssPx - (sideCssPx + 2 * MARKER_SLOT_MARGIN_CSS_PX),
+    quietZoneDevicePx,
+    rightGapDevicePx,
+    contentWidthCssPx:
+      input.viewportWidthCssPx - (sideCssPx + rightGapDevicePx / dpr + MARKER_SLOT_MARGIN_CSS_PX),
   };
 }
 

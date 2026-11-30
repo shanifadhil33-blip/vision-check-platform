@@ -42,12 +42,19 @@ export type FrameResult = {
   atEpochMs: number;
 };
 
-/** Since the last start(): whole-frame searches by scale, passes that found rough corners, refined frames. */
+/**
+ * Since the last start(): whole-frame searches by scale, passes that found
+ * rough corners, refined frames; frames read through the tracking crop and
+ * how many of those found the marker; refinements that failed.
+ */
 export type SearchCounts = {
   readonly half: number;
   readonly full: number;
   readonly roughFound: number;
   readonly refined: number;
+  readonly cropAttempts: number;
+  readonly cropFound: number;
+  readonly refineFailed: number;
 };
 
 export type CameraStartResult =
@@ -57,8 +64,8 @@ export type CameraStartResult =
 /** While searching the whole frame, at most one search this often: the costly path. */
 export const MIN_SEARCH_INTERVAL_MS = 200;
 
-function zeroCounts(): { half: number; full: number; roughFound: number; refined: number } {
-  return { half: 0, full: 0, roughFound: 0, refined: 0 };
+function zeroCounts(): { -readonly [K in keyof SearchCounts]: number } {
+  return { half: 0, full: 0, roughFound: 0, refined: 0, cropAttempts: 0, cropFound: 0, refineFailed: 0 };
 }
 
 type VideoWithFrameCallback = HTMLVideoElement & {
@@ -318,6 +325,8 @@ export class MarkerCamera {
 
     let rough: CameraPoint[] | null = null;
     if (this.tracked !== null) {
+      // Every tracked frame tries the crop; one that cannot be cut or read counts as not found.
+      this.counts.cropAttempts += 1;
       const crop = markerCrop({
         centre: this.tracked.centre,
         sizeCameraPx: this.tracked.sizeCameraPx,
@@ -335,6 +344,7 @@ export class MarkerCamera {
           });
           if (rough !== null) {
             this.counts.roughFound += 1;
+            this.counts.cropFound += 1;
             return this.refineAndTrack(rough, greyFromRgba(rgba, crop));
           }
         }
@@ -432,6 +442,7 @@ export class MarkerCamera {
       this.lastSearchScale = null;
     }
     if (refined === null) {
+      this.counts.refineFailed += 1;
       return null;
     }
     this.counts.refined += 1;

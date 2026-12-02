@@ -16,10 +16,7 @@ import { useEffect, useRef } from "react";
 import type { CameraPoint } from "@/lib/movement/vision/geometry";
 import type { CameraFeed } from "./phoneMovement";
 
-/**
- * 120 CSS px would push the five letters and Not sure below the fold on a
- * 360 x 640 screen, so the view is 96 CSS px tall (see the report).
- */
+/** The view is as tall as the phone's movement row (h-24, 96 CSS px), on its left. */
 export const CAMERA_VIEW_HEIGHT_CSS_PX = 96;
 
 /** Before the first frame: a portrait 2160 x 3840 phone frame. */
@@ -143,7 +140,7 @@ export default function CameraView({ feed }: { feed: CameraFeed }) {
       ref={boxRef}
       data-camera-view=""
       aria-hidden
-      className="relative mx-auto shrink-0 overflow-hidden rounded-lg bg-neutral-900"
+      className="relative shrink-0 overflow-hidden rounded-lg bg-neutral-900"
       style={{ height: `${CAMERA_VIEW_HEIGHT_CSS_PX}px`, width: `${initialWidthCssPx}px` }}
     >
       <video ref={videoRef} muted playsInline autoPlay className="block h-full w-full object-cover" />

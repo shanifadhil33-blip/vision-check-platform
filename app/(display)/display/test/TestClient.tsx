@@ -5,6 +5,8 @@ import { lazy, Suspense, useCallback, useEffect, useRef, useState, useSyncExtern
 import Link from "next/link";
 import { OptotypeCanvas } from "@/app/(display)/display/optotype/OptotypeCanvas";
 import { useCalibration } from "@/app/(display)/display/calibrate/useCalibration";
+import { FADE_CLASS, useFade } from "@/app/(display)/_shared/useFade";
+import type { DisplayMovementView } from "./movement/displayMovement";
 import { zoomSignal, type ZoomSignalState } from "@/lib/calibration";
 import {
   CORRECTION_OPTIONS,
@@ -123,7 +125,72 @@ function correctionButtonClass(selected: boolean): string {
   return `${base} border-neutral-600 bg-neutral-950 text-neutral-100 hover:border-neutral-400`;
 }
 
+type EndingHold = { view: DisplayMovementView; devicePixelRatio: number; distanceMm: number };
+
+function endingHoldKey(hold: EndingHold): string {
+  return hold.view.hold ?? "none";
+}
+
+/**
+ * Movement detection only. Follows the hold while it is on screen; when it
+ * ends, draws that hold once more over the next screen and fades it out over
+ * 200 ms, then removes it. It never takes clicks. With reduced motion it is
+ * not shown at all, so the hold simply goes.
+ */
+export function HoldFadeOut({ liveHold }: { liveHold: EndingHold | null }) {
+  const { shown, visible } = useFade(liveHold, endingHoldKey);
+  if (liveHold !== null || shown === null) {
+    return null;
+  }
+  return <HoldFadeOutLayer hold={shown} visible={visible} />;
+}
+
+/** The ended hold over the next screen: no clicks, hidden entirely with reduced motion. */
+export function HoldFadeOutLayer({ hold, visible }: { hold: EndingHold; visible: boolean }) {
+  return (
+    <div
+      aria-hidden
+      data-hold-fade-out=""
+      className={`pointer-events-none fixed inset-0 z-10 motion-reduce:hidden ${FADE_CLASS} ${
+        visible ? "opacity-100" : "opacity-0"
+      }`}
+    >
+      <Suspense fallback={null}>
+        <MovementScreen
+          kind="hold"
+          ending
+          view={hold.view}
+          devicePixelRatio={hold.devicePixelRatio}
+          distanceMm={hold.distanceMm}
+        />
+      </Suspense>
+    </div>
+  );
+}
+
+/**
+ * The test page. With movement detection off this renders TestScreen alone,
+ * exactly as before; the hold fade-out is added only while movement is on.
+ */
 export default function TestClient() {
+  const snap = useSyncExternalStore(subscribe, getSnapshot, getServerSnapshot);
+  const liveHold: EndingHold | null =
+    snap.phase === "movement_hold" && snap.movement !== null
+      ? {
+          view: snap.movement,
+          devicePixelRatio: snap.devicePixelRatio ?? 1,
+          distanceMm: snap.distanceMm ?? DEFAULT_TEST_DISTANCE_MM,
+        }
+      : null;
+  return (
+    <>
+      <TestScreen />
+      {snap.movement !== null && <HoldFadeOut liveHold={liveHold} />}
+    </>
+  );
+}
+
+function TestScreen() {
   const { ready, calibration, validity } = useCalibration();
   const snap = useSyncExternalStore(subscribe, getSnapshot, getServerSnapshot);
   const [distanceMm, setDistanceMm] = useState(DEFAULT_TEST_DISTANCE_MM);

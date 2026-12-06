@@ -1,6 +1,7 @@
 import type { Calibration } from "@/lib/calibration";
 import {
   busyError,
+  classifyThrown,
   noSessionError,
   staleReadError,
   type VcpError,
@@ -325,26 +326,59 @@ export async function appendEvent(args: {
   return result;
 }
 
-export async function upsertTestQuality(quality: Json): Promise<RpcResult<string>> {
+/**
+ * A quality write: the payload itself, or a builder run when this write's
+ * turn comes (so it can read data that is fresh at that moment). A builder
+ * returning null skips the write.
+ */
+export type QualityWrite = Json | ((sessionId: string) => Promise<Json | null>);
+
+/** Returned as data when a builder skipped its write. No RPC was made. */
+export const QUALITY_WRITE_SKIPPED = "skipped";
+
+/** Every quality write for this store, in call order. Settles, never rejects. */
+let qualityChain: Promise<unknown> = Promise.resolve();
+
+/**
+ * Writes the quality row for the session current when this is called, not
+ * when it runs. Calls run strictly in order: each starts only after the
+ * previous one has settled, success or failure, so an older write can never
+ * land after a newer one. The letter page writes eye both.
+ */
+export function upsertTestQuality(quality: QualityWrite, eye: Eye = "both"): Promise<RpcResult<string>> {
   const sessionId = cachedSnapshot.sessionId;
   if (sessionId === null) {
     const error = noSessionError();
     setLastError(error);
-    return { ok: false, error };
+    return Promise.resolve({ ok: false, error });
   }
 
-  const result = await rpcUpsertTestQuality({
-    sessionId,
-    eye: "both",
-    quality,
-  });
-  if (!result.ok) {
-    setLastError(result.error);
+  const write = qualityChain.then(async (): Promise<RpcResult<string>> => {
+    let payload: Json | null;
+    try {
+      payload = typeof quality === "function" ? await quality(sessionId) : quality;
+    } catch (thrown) {
+      const error = classifyThrown(thrown);
+      setLastError(error);
+      return { ok: false, error };
+    }
+    if (payload === null) {
+      return { ok: true, data: QUALITY_WRITE_SKIPPED };
+    }
+    const result = await rpcUpsertTestQuality({ sessionId, eye, quality: payload });
+    if (!result.ok) {
+      setLastError(result.error);
+      return result;
+    }
+    patch({ lastError: null });
     return result;
-  }
-
-  patch({ lastError: null });
-  return result;
+  });
+  // The chain waits for this write to settle, whatever its outcome, before the next starts.
+  qualityChain = write.then(
+    () => undefined,
+    () => undefined,
+  );
+  return write;
 }
 
 /** Landolt C sessions only, straight after create while the status is created. */
@@ -366,26 +400,12 @@ export async function setTestMode(testMode: TestMode): Promise<RpcResult<TestMod
   return result;
 }
 
-/** Quality row for the eye tested. The letter page keeps upsertTestQuality, which is always both eyes. */
-export async function upsertTestQualityForEye(
-  eye: Eye,
-  quality: Json,
-): Promise<RpcResult<string>> {
-  const sessionId = cachedSnapshot.sessionId;
-  if (sessionId === null) {
-    const error = noSessionError();
-    setLastError(error);
-    return { ok: false, error };
-  }
-
-  const result = await rpcUpsertTestQuality({ sessionId, eye, quality });
-  if (!result.ok) {
-    setLastError(result.error);
-    return result;
-  }
-
-  patch({ lastError: null });
-  return result;
+/**
+ * Quality row for the eye tested (the Landolt C page). Goes through
+ * upsertTestQuality, so it shares the one ordered chain.
+ */
+export function upsertTestQualityForEye(eye: Eye, quality: QualityWrite): Promise<RpcResult<string>> {
+  return upsertTestQuality(quality, eye);
 }
 
 function upsertResponse(presentationId: string, entry: ResponseEntry<AnyResponseChoice>): void {

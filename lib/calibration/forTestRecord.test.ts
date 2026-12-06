@@ -111,3 +111,62 @@ describe("calibrationForTestRecord", () => {
     expect(JSON.stringify(result).includes("2026-09-20")).toBe(false);
   });
 });
+
+describe("calibrationForTestRecord: card-match quality for the attach payload", () => {
+  it("C7 three attempts and 1.4 percent give cardMatchAttemptCount 3 and cardMatchDisagreementPercent 1.4", () => {
+    const source: Calibration = {
+      ...fixture(),
+      cardMatchAttempts: [1, 2, 3].map((round) => ({
+        round,
+        startCardWidthCssPx: 300,
+        cardWidthCssPx: 354,
+        devicePixelRatio: 2,
+        confirmedAtIso: "2026-09-20T10:01:00.000Z",
+      })),
+      cardMatchAgreement: { usedAttemptIndexes: [1, 2], disagreementPercent: 1.4 },
+    };
+    const { rulerBar: _rulerBar, ...cardOnly } = source;
+    void _rulerBar;
+    const result = calibrationForTestRecord(cardOnly, ATTACHED_AT_ISO);
+    expect(result.cardMatchAttemptCount).toBe(3);
+    expect(result.cardMatchDisagreementPercent).toBe(1.4);
+    expect(Object.hasOwn(result, "rulerBarMeasuredMm")).toBe(false);
+  });
+
+  it("C8 a ruler-bar calibration measured at 100 mm gives rulerBarMeasuredMm 100 and no card-match keys", () => {
+    const source: Calibration = {
+      ...fixture(),
+      method: "ruler-bar",
+      rulerBar: { barCssPx: 412.8, measuredMm: 100, createdAtIso: "2026-09-20T10:03:00.000Z" },
+    };
+    delete source.cardMatchAttempts;
+    const result = calibrationForTestRecord(source, ATTACHED_AT_ISO);
+    expect(result.rulerBarMeasuredMm).toBe(100);
+    expect(Object.hasOwn(result, "cardMatchAttemptCount")).toBe(false);
+    expect(Object.hasOwn(result, "cardMatchDisagreementPercent")).toBe(false);
+  });
+
+  it("C9 no attempts at all: no attempt count, so the database check of at least 1 always holds", () => {
+    const source: Calibration = { ...fixture(), cardMatchAttempts: [] };
+    expect(Object.hasOwn(calibrationForTestRecord(source, ATTACHED_AT_ISO), "cardMatchAttemptCount")).toBe(false);
+  });
+
+  it("C10 the new keys come after every existing key, so a calibration without them sends the same JSON as before", () => {
+    const source: Calibration = { ...fixture() };
+    delete source.cardMatchAttempts;
+    delete source.rulerBar;
+    expect(Object.keys(calibrationForTestRecord(source, ATTACHED_AT_ISO))).toEqual([
+      "cssPxPerMm",
+      "cardWidthCssPx",
+      "devicePixelRatio",
+      "viewportWidthCssPx",
+      "viewportHeightCssPx",
+      "screenWidthCssPx",
+      "screenHeightCssPx",
+      "userAgent",
+      "createdAtIso",
+      "method",
+      "verifications",
+    ]);
+  });
+});

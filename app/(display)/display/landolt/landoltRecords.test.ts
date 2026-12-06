@@ -6,6 +6,7 @@ import {
   landoltPresentationPayload,
   landoltTestQualityPayload,
   landoltTestStartedPayload,
+  withLandoltTestMode,
 } from "./landoltRecords";
 
 const RUN: LandoltRunContext = {
@@ -41,11 +42,23 @@ function quality(result: Parameters<typeof landoltTestQualityPayload>[0]["result
   });
 }
 
+describe("withLandoltTestMode", () => {
+  it("adds test_mode landolt to a start, size-close or stop payload", () => {
+    expect(withLandoltTestMode({ not_sure_count: 1, stop_reason: "back" })).toEqual({
+      not_sure_count: 1,
+      stop_reason: "back",
+      test_mode: "landolt",
+    });
+    expect(withLandoltTestMode({})).toEqual({ test_mode: "landolt" });
+  });
+});
+
 describe("landoltTestQualityPayload", () => {
-  it("measured: final step and label, no bounded reason", () => {
+  it("measured: bounded reason measured (as the letter test), final step and label", () => {
     expect(quality({ kind: "measured", stepIndex: 2 })).toEqual({
       ...COMMON,
       screen_limited: false,
+      bounded_result_reason: "measured",
       final_logmar_step_index: 2,
       final_snellen_label: "6/9",
     });

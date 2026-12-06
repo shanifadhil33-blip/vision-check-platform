@@ -10,7 +10,7 @@
  * (Args + Returns; SetofOptions optional).
  */
 
-import type { Calibration } from "@/lib/calibration";
+import type { CalibrationTestRecord } from "@/lib/calibration/forTestRecord";
 import type { PresentationPayload } from "./payloads";
 
 export type Json = string | number | boolean | null | { [key: string]: Json | undefined } | Json[];
@@ -58,7 +58,8 @@ export type Database = {
       vcp_attach_calibration: {
         Args: {
           p_session_id: string;
-          p_calibration: Calibration;
+          /** The per-test copy, with cardMatchAttemptCount, cardMatchDisagreementPercent and rulerBarMeasuredMm when known. */
+          p_calibration: CalibrationTestRecord;
         };
         Returns: string;
       };

@@ -45,14 +45,25 @@ import {
 } from "@/lib/acuity/landoltRun";
 import { setupCheck } from "@/lib/acuity/testRun";
 import {
+  answerTimeSummary,
+  closedByIdStopFields,
+  landoltBorderlinePassCount,
+  qualityCountFields,
+  qualityStartFields,
+  scoredLatencies,
+  stopReason,
+  stopWriteAllowed,
+} from "@/lib/acuity/qualityRecord";
+import {
   MSG_C_CONNECTION,
   MSG_C_NOT_MEASURED,
   type LandoltEye,
 } from "@/lib/acuity/landoltWording";
-import { setSessionState as rpcSetSessionState } from "@/lib/db/rpc";
+import { getAnsweredLatencies, setSessionState as rpcSetSessionState } from "@/lib/db/rpc";
 import type { Json } from "@/lib/db/types";
 import { joinSessionChannel, type SessionChannel } from "@/lib/session/channel";
 import {
+  isLandoltRun,
   isLandoltState,
   landoltAwaitingResponseState,
   landoltCompleteState,
@@ -73,9 +84,11 @@ import {
   cSizeClosedPayload,
   LANDOLT_CLIENT_BUILD,
   landoltPresentationPayload,
+  landoltScoredVoidCount,
   landoltTestQualityPayload,
   landoltTestStartedPayload,
   RELOAD_CLOSE_REASON,
+  withLandoltTestMode,
 } from "./landoltRecords";
 import {
   forgetOpenSession,
@@ -199,6 +212,12 @@ let visibilityChain: Promise<void> = Promise.resolve();
 let stateChain: Promise<void> = Promise.resolve();
 /** Voided Cs by trial index. Their answers are kept in the database and never scored. */
 const voidedTrials = new Map<number, ActiveC>();
+/**
+ * Trial indices of the practice Cs shown in this run, left out of the answer
+ * times. Recorded when the C is shown, so a practice answer already saved by
+ * the phone but not yet processed here is still left out of an early-stop write.
+ */
+const practiceTrialIndices = new Set<number>();
 const voidEventSent = new Set<number>();
 const voidStateSaved = new Set<string>();
 
@@ -313,6 +332,7 @@ function resetRunMemory(): void {
   run = null;
   nextTrialIndex = 0;
   voidedTrials.clear();
+  practiceTrialIndices.clear();
   voidEventSent.clear();
   voidStateSaved.clear();
   skippingDuplicateTrial = false;
@@ -453,6 +473,7 @@ async function writeAbandonedRetryOnce(currentState: Json): Promise<void> {
 async function closeOpenSession(
   reason: string,
   runForState: RunContext | null = run,
+  distanceMmForState: number | null = null,
 ): Promise<void> {
   try {
     const session = sessionStore.getSnapshot();
@@ -468,6 +489,12 @@ async function closeOpenSession(
       });
       if (!logged.ok) {
         console.error(logged.error);
+      }
+      if (run === null) {
+        // Closed by id: this page never ran the test, so the stop write comes from the saved run.
+        writeQualityClosedById(session.sessionId, reason, runForState, distanceMmForState);
+      } else {
+        writeQualityStopped(stopReason({ kind: "closed", reason }));
       }
       await writeAbandonedRetryOnce(readyState(runForState));
     }
@@ -555,7 +582,11 @@ async function closeSessionById(sessionId: string, reason: string): Promise<void
       return;
     }
     const loopState = parseAnyLoopState(loaded.data.currentState);
-    await closeOpenSession(reason, loopState === null ? null : loopState.run);
+    await closeOpenSession(
+      reason,
+      loopState === null ? null : loopState.run,
+      loaded.data.distanceMmRequested,
+    );
   } catch (error) {
     console.error(error);
   } finally {
@@ -680,6 +711,7 @@ async function stopForSetup(reason: "calibration" | "zoom" | "window"): Promise<
     if (!eventResult.ok) {
       console.error(eventResult.error);
     }
+    writeQualityStopped(stopReason({ kind: "setup", reason }));
     await writeAbandonedRetryOnce(readyState(currentRun));
     const heldSessionId = sessionStore.getSnapshot().sessionId;
     if (heldSessionId !== null) {
@@ -936,6 +968,154 @@ async function logTestQualityFailure(sessionId: string | null, message: string):
   }
 }
 
+// ---------------------------------------------------------------------------
+// Technical validity record (vcp.test_quality), for the eye tested. Written
+// at the start, at each size close, at the end and on an early stop, always
+// through the store's ordered chain and always with test_mode landolt.
+// Nothing here is shown on screen, and no write is awaited on the answer path.
+// ---------------------------------------------------------------------------
+
+type QualityObject = { [key: string]: Json };
+
+/** Sends one quality write for this run's eye; a failure appends test_quality_write_failed and the test carries on. */
+function sendQuality(eye: LandoltEye, quality: sessionStore.QualityWrite): Promise<void> {
+  const sessionId = sessionStore.getSnapshot().sessionId;
+  return sessionStore
+    .upsertTestQualityForEye(eye, quality)
+    .then(async (result) => {
+      if (!result.ok) {
+        console.error(result.error);
+        await logTestQualityFailure(sessionId, result.error.message);
+      }
+    })
+    .catch((error: unknown) => {
+      console.error(error);
+    });
+}
+
+/** Distance, screen limit, test_mode landolt and, when known, the calibration. */
+function landoltStartFields(currentRun: LandoltRunContext, distanceMm: number | null): QualityObject {
+  if (distanceMm === null) {
+    return withLandoltTestMode({});
+  }
+  return qualityStartFields({
+    run: currentRun,
+    distanceMm,
+    calibrationId: sessionStore.getSnapshot().calibrationId,
+    testMode: "landolt",
+  });
+}
+
+/** Not sure, scored interruptions and borderline passes, from the scoring module's own record. */
+function landoltCountsNow(currentRun: LandoltRunContext, currentPlan: LandoltPlan): QualityObject {
+  return withLandoltTestMode(
+    qualityCountFields({
+      notSureCount: currentPlan.staircase.notSureCount,
+      interruptions: landoltScoredVoidCount(currentRun.voidedTrialIndices, voidedPracticeTrialIndices()),
+      borderlinePassCount: landoltBorderlinePassCount(currentPlan.staircase.attempts),
+      answerTimes: null,
+    }),
+  );
+}
+
+/** Trial indices left out of the answer times: every voided C and every practice C. */
+function excludedFromAnswerTimes(currentRun: LandoltRunContext): number[] {
+  return [...currentRun.voidedTrialIndices, ...practiceTrialIndices];
+}
+
+/**
+ * The payload as a builder: when its turn in the chain comes it reads the
+ * answer times from the server and leaves out voided and practice Cs. If they
+ * cannot be read the write goes ahead without them. A stop write is skipped if
+ * the session has meanwhile been completed.
+ */
+function withAnswerTimes(
+  base: QualityObject,
+  excludedTrialIndices: readonly number[],
+  skipIfComplete: boolean,
+): (sessionId: string) => Promise<Json | null> {
+  const excluded = [...excludedTrialIndices];
+  return async (sessionId) => {
+    const session = sessionStore.getSnapshot();
+    if (skipIfComplete && session.sessionId === sessionId && !stopWriteAllowed(session.status)) {
+      return null;
+    }
+    const answered = await getAnsweredLatencies(sessionId);
+    if (!answered.ok) {
+      console.error(answered.error);
+      return base;
+    }
+    return { ...base, ...answerTimeSummary(scoredLatencies(answered.data, excluded)) };
+  };
+}
+
+/** Start write, straight after test_started. Not awaited. */
+function writeQualityStart(currentRun: LandoltRunContext, distanceMm: number): void {
+  void sendQuality(currentRun.eye, landoltStartFields(currentRun, distanceMm));
+}
+
+/** Size-close write. Called on the answer path and never awaited there. */
+function writeQualitySizeClosed(): void {
+  const currentRun = run;
+  const currentPlan = plan;
+  if (currentRun === null || currentPlan === null) {
+    return;
+  }
+  void sendQuality(
+    currentRun.eye,
+    withAnswerTimes(
+      { ...landoltStartFields(currentRun, cachedSnapshot.distanceMm), ...landoltCountsNow(currentRun, currentPlan) },
+      excludedFromAnswerTimes(currentRun),
+      false,
+    ),
+  );
+}
+
+/** Early-end write, with its reason. Never sent for a completed session. Not awaited. */
+function writeQualityStopped(reason: string): void {
+  const currentRun = run;
+  const currentPlan = plan;
+  const session = sessionStore.getSnapshot();
+  if (currentRun === null || currentPlan === null || !stopWriteAllowed(session.status)) {
+    return;
+  }
+  void sendQuality(
+    currentRun.eye,
+    withAnswerTimes(
+      {
+        ...landoltStartFields(currentRun, cachedSnapshot.distanceMm),
+        ...landoltCountsNow(currentRun, currentPlan),
+        stop_reason: reason,
+      },
+      excludedFromAnswerTimes(currentRun),
+      true,
+    ),
+  );
+}
+
+/**
+ * Stop write for a session closed by id (stray close, landolt_reload): start
+ * fields from the run saved in the session plus stop_reason, for that run's
+ * eye. Sent only while the store holds that session and it is not complete;
+ * skipped when the saved state carries no Landolt run, because the row is
+ * keyed by eye. Not awaited.
+ */
+function writeQualityClosedById(
+  sessionId: string,
+  reason: string,
+  savedRun: RunContext | null,
+  distanceMm: number | null,
+): void {
+  const session = sessionStore.getSnapshot();
+  if (session.sessionId !== sessionId || !stopWriteAllowed(session.status) || !isLandoltRun(savedRun)) {
+    return;
+  }
+  void sendQuality(
+    savedRun.eye,
+    closedByIdStopFields({ run: savedRun, distanceMm, testMode: "landolt", reason }),
+  );
+}
+
 function snapshotCounts(): Pick<LandoltSnapshot, "scoredCount" | "notSureCount" | "sizeRows"> {
   if (plan === null) {
     return { scoredCount: 0, notSureCount: 0, sizeRows: [] };
@@ -945,6 +1125,45 @@ function snapshotCounts(): Pick<LandoltSnapshot, "scoredCount" | "notSureCount" 
     notSureCount: plan.staircase.notSureCount,
     sizeRows: landoltSizeRows(plan.staircase.attempts),
   };
+}
+
+/**
+ * The final write: today's fields first, then the counts, the calibration and stop_reason null.
+ * Queued synchronously and never awaited. Skipped when the store no longer holds the finished
+ * session, so it can never go to another session.
+ */
+function writeQualityFinal(
+  runSessionId: string | null,
+  currentRun: LandoltRunContext,
+  currentPlan: LandoltPlan,
+  result: CResult,
+  distanceMm: number,
+): void {
+  if (runSessionId === null || sessionStore.getSnapshot().sessionId !== runSessionId) {
+    return;
+  }
+  let quality: QualityObject;
+  try {
+    const calibrationId = sessionStore.getSnapshot().calibrationId;
+    quality = {
+      ...landoltTestQualityPayload({
+        result,
+        run: currentRun,
+        distanceMm,
+        notSureCount: currentPlan.staircase.notSureCount,
+        practiceTrialIndices: voidedPracticeTrialIndices(),
+      }),
+      ...landoltCountsNow(currentRun, currentPlan),
+      ...(calibrationId !== null ? { calibration_id: calibrationId } : {}),
+      stop_reason: null,
+    };
+  } catch (error) {
+    console.error(error);
+    const message = error instanceof Error ? error.message : String(error);
+    void logTestQualityFailure(runSessionId, message);
+    return;
+  }
+  void sendQuality(currentRun.eye, withAnswerTimes(quality, excludedFromAnswerTimes(currentRun), false));
 }
 
 async function finishRun(): Promise<void> {
@@ -981,31 +1200,15 @@ async function finishRun(): Promise<void> {
   if (runSessionId !== null) {
     forgetOpenSession(runSessionId);
   }
+  // The final quality write is queued here, in the same synchronous step as the complete-state check above,
+  // before the nudge await lets Back or a new start reset anything. It is not awaited: the result screen
+  // never waits for it, and a failure appends test_quality_write_failed through sendQuality.
+  writeQualityFinal(runSessionId, currentRun, currentPlan, result, distanceMm);
   if (!disposed && !setupStopped && generation === runGeneration && channel !== null) {
     await channel.sendNudge("complete");
   }
   if (sessionStore.getSnapshot().sessionId !== runSessionId) {
     return;
-  }
-  try {
-    const qualityResult = await sessionStore.upsertTestQualityForEye(
-      currentRun.eye,
-      landoltTestQualityPayload({
-        result,
-        run: currentRun,
-        distanceMm,
-        notSureCount: currentPlan.staircase.notSureCount,
-        practiceTrialIndices: voidedPracticeTrialIndices(),
-      }),
-    );
-    if (!qualityResult.ok) {
-      console.error(qualityResult.error);
-      await logTestQualityFailure(runSessionId, qualityResult.error.message);
-    }
-  } catch (error) {
-    console.error(error);
-    const message = error instanceof Error ? error.message : String(error);
-    await logTestQualityFailure(runSessionId, message);
   }
   if (disposed || setupStopped || generation !== runGeneration) {
     return;
@@ -1121,6 +1324,10 @@ async function tryAdvanceFromResponded(): Promise<void> {
       });
       if (!closedEvent.ok) {
         console.error(closedEvent.error);
+      }
+      // A size closed and the test goes on: update the quality row without waiting for it.
+      if (plan.staircase.status === "running") {
+        writeQualitySizeClosed();
       }
       if (disposed || setupStopped || generation !== runGeneration) {
         return;
@@ -1316,6 +1523,9 @@ async function presentNextC(): Promise<void> {
   }
   const trialIndex = nextTrialIndex;
   nextTrialIndex += 1;
+  if (shown.practice) {
+    practiceTrialIndices.add(trialIndex);
+  }
   activeTrial = {
     trialIndex,
     shown,
@@ -1845,6 +2055,8 @@ export async function start(
       fail(MSG_CONNECTION, "test_started_event_failed", startedEvent.error);
       return;
     }
+    // The quality row starts here; the calibration id is already known (attached above).
+    writeQualityStart(nextRun, distanceMm);
 
     const sessionId = created.data.id;
     await handOverFinishedTest(sessionId);

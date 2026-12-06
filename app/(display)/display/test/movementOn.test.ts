@@ -282,11 +282,13 @@ describe("movement switch on: the main screen", () => {
 
     // Quality row: observed min and max across scored letters. The 3300 mm letter was voided by the
     // pause, so it does not count: 3000 at the mark, 3120 inside the deadband.
-    const quality = server.calls.find(([name]) => name === "vcp_upsert_test_quality")![1] as {
+    // The final write is the last quality call: the start and level-close writes come before it.
+    const quality = server.calls.filter(([name]) => name === "vcp_upsert_test_quality").at(-1)![1] as {
       p_quality: Record<string, unknown>;
     };
     expect(quality.p_quality.distance_observed_min_mm).toBe(3000);
     expect(quality.p_quality.distance_observed_max_mm).toBeCloseTo(3120, 6);
+    expect(quality.p_quality.monitoring_modes_active).toEqual(["marker-camera"]);
     controller.dispose();
   });
 });

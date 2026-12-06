@@ -106,10 +106,10 @@ const CAPTURED = {
   secondPresentation:
     '{"trial_index":1,"eye":"both","logmar_step_index":3,"requested_letter_height_mm":8.70602782201946,"requested_stroke_width_mm":1.741205564403892,"requested_letter_height_css_px":36.35637218475326,"requested_letter_height_device_px":54.53455827712989,"optotypes":["K","N","S"],"target_index":1,"format":"flanked-triplet","distance_mm_requested":3000,"actual_letter_height_device_px":55,"rendered_at":"2026-11-01T12:00:03.000Z","visibility_confirmed":true,"crowding_spec":{"spacing_letter_widths":1,"spacing_basis":"edge-to-edge","arrow":"above-target","flanker_rule":"random-distinct","arrow_height_css_px":36.35637218475326,"arrow_gap_css_px":36.35637218475326}}',
   quality:
-    '{"distance_requested_mm":3000,"distance_recommended_mm":3000,"distance_chosen_mm":3000,"renderable_finest_logmar":-0.1,"renderable_coarsest_logmar":1,"finest_limited_by":"requested-bound","coarsest_limited_by":"requested-bound","screen_limited":false,"bounded_result_reason":"test-floor","not_sure_count":6,"interruptions":0,"final_logmar_step_index":-1,"final_snellen_label":"6/5"}',
+    '{"distance_requested_mm":3000,"distance_recommended_mm":3000,"distance_chosen_mm":3000,"renderable_finest_logmar":-0.1,"renderable_coarsest_logmar":1,"finest_limited_by":"requested-bound","coarsest_limited_by":"requested-bound","calibration_id":"00000000-0000-4000-8000-000000000002"}',
   presentationCount: 25,
-  callCount: 137,
-  callLogSha256: "83d28da2c7bc06f383ab37f384c7c95c1f671c1f81d8ace1d7cbf82d2ffd4f35",
+  callCount: 147,
+  callLogSha256: "967eb34677625b0d776c0ccbd2d20e83785f98c2b5e29f162ecb9f7bf5cd7631",
 };
 
 async function flush(): Promise<void> {

@@ -38,9 +38,25 @@ import {
   setupCheck,
   testQualityPayload,
 } from "@/lib/acuity/testRun";
+import {
+  answerTimeSummary,
+  closedByIdStopFields,
+  closedLevelCount,
+  letterBorderlinePassCount,
+  monitoringModesActive,
+  qualityCountFields,
+  qualityStartFields,
+  scoredLatencies,
+  stopReason,
+  stopWriteAllowed,
+} from "@/lib/acuity/qualityRecord";
 import type { VcpError } from "@/lib/db/errors";
 import type { AnsweredTrial, PresentationPayload } from "@/lib/db/payloads";
-import { getAnsweredTrials, setSessionState as rpcSetSessionState } from "@/lib/db/rpc";
+import {
+  getAnsweredLatencies,
+  getAnsweredTrials,
+  setSessionState as rpcSetSessionState,
+} from "@/lib/db/rpc";
 import type { Json } from "@/lib/db/types";
 import type { OptotypeMeasurement } from "@/app/(display)/display/optotype/OptotypeCanvas";
 import { joinSessionChannel, type SessionChannel } from "@/lib/session/channel";
@@ -976,6 +992,7 @@ async function stopForSetup(reason: "calibration" | "zoom" | "window"): Promise<
     if (!eventResult.ok) {
       console.error(eventResult.error);
     }
+    writeQualityStopped(stopReason({ kind: "setup", reason }));
     await writeAbandonedRetryOnce(readyState(currentRun));
   }
   stopPoll();
@@ -1007,6 +1024,7 @@ async function stopForSetup(reason: "calibration" | "zoom" | "window"): Promise<
 async function closeOpenSession(
   reason: string,
   runForState: RunContext | null = run,
+  distanceMmForState: number | null = null,
 ): Promise<void> {
   try {
     if (movement !== null) {
@@ -1025,6 +1043,12 @@ async function closeOpenSession(
       });
       if (!logged.ok) {
         console.error(logged.error);
+      }
+      if (run === null) {
+        // Closed by id: this page never ran the test, so the stop write comes from the saved run.
+        writeQualityClosedById(session.sessionId, reason, runForState, distanceMmForState);
+      } else {
+        writeQualityStopped(stopReason({ kind: "closed", reason }));
       }
       await writeAbandonedRetryOnce(readyState(runForState));
     }
@@ -1071,7 +1095,11 @@ export async function closeSessionById(
       return;
     }
     const loopState = parseLoopState(loaded.data.currentState);
-    await closeOpenSession(reason, loopState === null ? null : loopState.run);
+    await closeOpenSession(
+      reason,
+      loopState === null ? null : loopState.run,
+      loaded.data.distanceMmRequested,
+    );
   } catch (error) {
     console.error(error);
   }
@@ -1352,6 +1380,214 @@ async function logTestQualityFailure(sessionId: string | null, message: string):
   }
 }
 
+// ---------------------------------------------------------------------------
+// Technical validity record (vcp.test_quality). Written at the start, at each
+// level close, at the end and on an early stop, always through the store's
+// ordered chain. Nothing here is shown to the person taking the test, and no
+// write is awaited on the answer path.
+// ---------------------------------------------------------------------------
+
+type QualityObject = { [key: string]: Json };
+
+/** Sends one quality write; a failure appends test_quality_write_failed and the test carries on. */
+function sendQuality(quality: sessionStore.QualityWrite): Promise<void> {
+  const sessionId = sessionStore.getSnapshot().sessionId;
+  return sessionStore
+    .upsertTestQuality(quality)
+    .then(async (result) => {
+      if (!result.ok) {
+        console.error(result.error);
+        await logTestQualityFailure(sessionId, result.error.message);
+      }
+    })
+    .catch((error: unknown) => {
+      console.error(error);
+    });
+}
+
+/** Distance, screen limit and, when known, the calibration: the same values in every write. */
+function letterStartFields(currentRun: RunContext, distanceMm: number | null): QualityObject {
+  if (distanceMm === null) {
+    return {};
+  }
+  return qualityStartFields({
+    run: currentRun,
+    distanceMm,
+    calibrationId: sessionStore.getSnapshot().calibrationId,
+    testMode: "letters",
+  });
+}
+
+/**
+ * Not sure, interruptions and borderline passes, from this page's own record
+ * of the run: history (answered letters, rebuilt from the server on resume)
+ * and the staircase levels (replayed from those answers on resume).
+ */
+function letterCountsNow(currentRun: RunContext, currentStaircase: StaircaseState): QualityObject {
+  return qualityCountFields({
+    notSureCount: currentNotSureCount(),
+    interruptions: currentRun.voidedTrialIndices.length,
+    borderlinePassCount: letterBorderlinePassCount(currentStaircase.levels),
+    answerTimes: null,
+  });
+}
+
+/**
+ * The payload as a builder: when its turn in the chain comes it reads the
+ * answer times from the server (every answer of the session, including those
+ * before a reload) and leaves out voided letters. If they cannot be read the
+ * write goes ahead without them, so the row keeps its earlier values. A stop
+ * write is skipped if the session has meanwhile been completed.
+ */
+function withAnswerTimes(
+  base: QualityObject,
+  voidedTrialIndices: readonly number[],
+  skipIfComplete: boolean,
+): (sessionId: string) => Promise<Json | null> {
+  const excluded = [...voidedTrialIndices];
+  return async (sessionId) => {
+    const session = sessionStore.getSnapshot();
+    if (skipIfComplete && session.sessionId === sessionId && !stopWriteAllowed(session.status)) {
+      return null;
+    }
+    const answered = await getAnsweredLatencies(sessionId);
+    if (!answered.ok) {
+      console.error(answered.error);
+      return base;
+    }
+    return { ...base, ...answerTimeSummary(scoredLatencies(answered.data, excluded)) };
+  };
+}
+
+/** Start write, straight after test_started. Not awaited. */
+function writeQualityStart(currentRun: RunContext, distanceMm: number): void {
+  void sendQuality(letterStartFields(currentRun, distanceMm));
+}
+
+/** After a reload resumes a running session: the start fields again, and counts over every answer. */
+function writeQualityResumed(distanceMm: number): void {
+  const currentRun = run;
+  const currentStaircase = staircase;
+  if (currentRun === null || currentStaircase === null) {
+    return;
+  }
+  void sendQuality(
+    withAnswerTimes(
+      { ...letterStartFields(currentRun, distanceMm), ...letterCountsNow(currentRun, currentStaircase) },
+      currentRun.voidedTrialIndices,
+      false,
+    ),
+  );
+}
+
+/** Level-close write. Called on the answer path and never awaited there. */
+function writeQualityLevelClosed(): void {
+  const currentRun = run;
+  const currentStaircase = staircase;
+  if (currentRun === null || currentStaircase === null) {
+    return;
+  }
+  void sendQuality(
+    withAnswerTimes(
+      { ...letterStartFields(currentRun, cachedSnapshot.distanceMm), ...letterCountsNow(currentRun, currentStaircase) },
+      currentRun.voidedTrialIndices,
+      false,
+    ),
+  );
+}
+
+/** Movement ran and recorded at least one reading: qualityExtras is non-null only then. */
+function letterMovementFields(): QualityObject {
+  const observed = movement?.qualityExtras() ?? null;
+  return {
+    monitoring_modes_active: monitoringModesActive(observed !== null),
+    ...(observed ?? {}),
+  };
+}
+
+/** Early-end write, with its reason. Never sent for a completed session. Not awaited. */
+function writeQualityStopped(reason: string): void {
+  const currentRun = run;
+  const currentStaircase = staircase;
+  const session = sessionStore.getSnapshot();
+  if (currentRun === null || currentStaircase === null || !stopWriteAllowed(session.status)) {
+    return;
+  }
+  void sendQuality(
+    withAnswerTimes(
+      {
+        ...letterStartFields(currentRun, cachedSnapshot.distanceMm),
+        ...letterCountsNow(currentRun, currentStaircase),
+        ...letterMovementFields(),
+        stop_reason: reason,
+      },
+      currentRun.voidedTrialIndices,
+      true,
+    ),
+  );
+}
+
+/**
+ * Stop write for a session closed by id (stray close, calibration invalid on
+ * reload, a resume that cannot go on): start fields from the run saved in the
+ * session plus stop_reason. Sent only while the store holds that session and
+ * it is not complete. Not awaited.
+ */
+function writeQualityClosedById(
+  sessionId: string,
+  reason: string,
+  savedRun: RunContext | null,
+  distanceMm: number | null,
+): void {
+  const session = sessionStore.getSnapshot();
+  if (session.sessionId !== sessionId || !stopWriteAllowed(session.status)) {
+    return;
+  }
+  void sendQuality(closedByIdStopFields({ run: savedRun, distanceMm, testMode: "letters", reason }));
+}
+
+/**
+ * The final write: today's fields first, then the counts, the calibration, the monitoring mode and
+ * stop_reason null. Queued synchronously and never awaited. Skipped when the store no longer holds
+ * the finished session, so it can never go to another session.
+ */
+function writeQualityFinal(
+  runSessionId: string | null,
+  currentRun: RunContext,
+  currentStaircase: StaircaseState,
+  result: RunResult,
+  distanceMm: number,
+  finishingMovement: DisplayMovement | null,
+): void {
+  if (runSessionId === null || sessionStore.getSnapshot().sessionId !== runSessionId) {
+    return;
+  }
+  let quality: QualityObject;
+  try {
+    const observed = finishingMovement?.qualityExtras() ?? null;
+    const calibrationId = sessionStore.getSnapshot().calibrationId;
+    quality = {
+      ...testQualityPayload({
+        result,
+        run: currentRun,
+        distanceMm,
+        notSureCount: currentNotSureCount(),
+      }),
+      ...letterCountsNow(currentRun, currentStaircase),
+      ...(calibrationId !== null ? { calibration_id: calibrationId } : {}),
+      monitoring_modes_active: monitoringModesActive(observed !== null),
+      ...(observed ?? {}),
+      stop_reason: null,
+    };
+  } catch (error) {
+    console.error(error);
+    const message = error instanceof Error ? error.message : String(error);
+    void logTestQualityFailure(runSessionId, message);
+    return;
+  }
+  void sendQuality(withAnswerTimes(quality, currentRun.voidedTrialIndices, false));
+}
+
 async function finishRun(): Promise<void> {
   if (disposed || setupStopped) {
     return;
@@ -1392,32 +1628,16 @@ async function finishRun(): Promise<void> {
   if (runSessionId !== null) {
     forgetOpenSession(runSessionId);
   }
-  // A completed session gets its quality row even after Back; the nudge and the screen only while this run is current.
+  // The final quality write is queued here, in the same synchronous step as the complete-state check above,
+  // before the nudge await lets Back or a new start reset anything. It is not awaited: the result screen
+  // never waits for it, and a failure appends test_quality_write_failed through sendQuality.
+  writeQualityFinal(runSessionId, currentRun, currentStaircase, result, distanceMm, finishingMovement);
+  // The nudge and the screen only while this run is current.
   if (!disposed && !setupStopped && generation === resumeGeneration && channel !== null) {
     await channel.sendNudge("complete");
   }
   if (sessionStore.getSnapshot().sessionId !== runSessionId) {
     return;
-  }
-  try {
-    const quality: Json = testQualityPayload({
-      result,
-      run: currentRun,
-      distanceMm,
-      notSureCount: currentNotSureCount(),
-    });
-    const observed = finishingMovement?.qualityExtras() ?? null;
-    const qualityResult = await sessionStore.upsertTestQuality(
-      observed === null ? quality : { ...(quality as { [key: string]: Json }), ...observed },
-    );
-    if (!qualityResult.ok) {
-      console.error(qualityResult.error);
-      await logTestQualityFailure(runSessionId, qualityResult.error.message);
-    }
-  } catch (error) {
-    console.error(error);
-    const message = error instanceof Error ? error.message : String(error);
-    await logTestQualityFailure(runSessionId, message);
   }
   if (disposed || setupStopped || generation !== resumeGeneration) {
     return;
@@ -1539,6 +1759,7 @@ async function tryAdvanceFromResponded(): Promise<void> {
       state.responseLetter,
       trial.target,
     );
+    const closedLevelsBefore = closedLevelCount(currentStaircase.levels);
     history = [
       ...history,
       {
@@ -1564,6 +1785,11 @@ async function tryAdvanceFromResponded(): Promise<void> {
     activeTrial = null;
     stopVisibilityTracking();
     patch({ history, notSureCount: currentNotSureCount() });
+
+    // A level closed and the test goes on: update the quality row without waiting for it.
+    if (staircase.status === "running" && closedLevelCount(staircase.levels) > closedLevelsBefore) {
+      writeQualityLevelClosed();
+    }
 
     if (staircase.status === "finished") {
       await finishRun();
@@ -2349,6 +2575,8 @@ export async function start(
       fail(MSG_CONNECTION, "test_started_event_failed", startedEvent.error);
       return;
     }
+    // The quality row starts here; the calibration id is already known (attached above).
+    writeQualityStart(nextRun, distanceMm);
 
     const sessionId = created.data.id;
     if (movementSwitchOn(window.location.search)) {
@@ -2656,6 +2884,9 @@ export async function resume(
         return;
       }
     }
+
+    // Resumed: run and staircase are now replayed from every saved answer, so the counts include those before the reload.
+    writeQualityResumed(distanceMm);
 
     patch({
       format,

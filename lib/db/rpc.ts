@@ -9,12 +9,14 @@ import {
   type VcpError,
 } from "./errors";
 import {
+  parseAnsweredLatencies,
   parseAnsweredTrials,
   parseDirectionSubmitResult,
   parseSessionView,
   parseSubmitResult,
   parseTestMode,
   parseVersionedStatus,
+  type AnsweredLatency,
   type AnsweredTrial,
   type DirectionChoice,
   type DirectionSubmitResult,
@@ -83,6 +85,22 @@ export async function getAnsweredTrials(
         p_session_id: sessionId,
       }),
     parseAnsweredTrials,
+    "vcp_get_answered_trials returned an unexpected shape",
+  );
+}
+
+/**
+ * The answer times of a session, from the same vcp_get_answered_trials call,
+ * read with a parser that accepts letter and Landolt C rows alike. Used only
+ * for the quality row's answer-time summary.
+ */
+export async function getAnsweredLatencies(sessionId: string): Promise<RpcResult<AnsweredLatency[]>> {
+  return callRpc(
+    () =>
+      getSupabaseBrowserClient().rpc("vcp_get_answered_trials", {
+        p_session_id: sessionId,
+      }),
+    parseAnsweredLatencies,
     "vcp_get_answered_trials returned an unexpected shape",
   );
 }

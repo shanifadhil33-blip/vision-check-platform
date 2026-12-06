@@ -4,7 +4,7 @@
  */
 
 import type { RunContext, RunResult } from "@/lib/session/loopState";
-import { DEFAULT_TEST_DISTANCE_MM } from "./distanceSetup";
+import { distanceAndRangeFields, type DistanceAndRangeFields } from "./qualityRecord";
 import { customerLabelForStep } from "./resultLabel";
 import { isResponseCorrect } from "./isResponseCorrect";
 import type { SloanLetter } from "./sloan";
@@ -150,14 +150,7 @@ export function notSureCount(
   return count;
 }
 
-export type TestQualityPayload = {
-  distance_requested_mm: number;
-  distance_recommended_mm: number;
-  distance_chosen_mm: number;
-  renderable_finest_logmar: number;
-  renderable_coarsest_logmar: number;
-  finest_limited_by: RunContext["finestLimitedBy"];
-  coarsest_limited_by: RunContext["coarsestLimitedBy"];
+export type TestQualityPayload = DistanceAndRangeFields & {
   screen_limited: boolean;
   bounded_result_reason: RunResult["kind"];
   not_sure_count: number;
@@ -172,20 +165,8 @@ export function testQualityPayload(input: {
   distanceMm: number;
   notSureCount: number;
 }): TestQualityPayload {
-  const finestStepIndex = input.run.stepIndices[0];
-  const coarsestStepIndex = input.run.stepIndices[input.run.stepIndices.length - 1];
-  if (finestStepIndex === undefined || coarsestStepIndex === undefined) {
-    throw new RangeError("run step indices are empty");
-  }
-
   const payload: TestQualityPayload = {
-    distance_requested_mm: input.distanceMm,
-    distance_recommended_mm: DEFAULT_TEST_DISTANCE_MM,
-    distance_chosen_mm: input.distanceMm,
-    renderable_finest_logmar: finestStepIndex / 10,
-    renderable_coarsest_logmar: coarsestStepIndex / 10,
-    finest_limited_by: input.run.finestLimitedBy,
-    coarsest_limited_by: input.run.coarsestLimitedBy,
+    ...distanceAndRangeFields(input.run, input.distanceMm),
     screen_limited: input.result.kind === "screen-limited",
     bounded_result_reason: input.result.kind,
     not_sure_count: input.notSureCount,

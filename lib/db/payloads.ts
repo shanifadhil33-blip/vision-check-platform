@@ -407,6 +407,40 @@ export function parseAnsweredTrials(value: unknown): AnsweredTrial[] | null {
   return trials;
 }
 
+/** One answered trial's time, for the quality row's answer-time summary. */
+export type AnsweredLatency = {
+  trialIndex: number;
+  latencyMs: number | null;
+};
+
+/**
+ * The answer times in a vcp_get_answered_trials result. Reads only
+ * trial_index and latency_ms, so Landolt C rows (response_kind direction,
+ * optotypes C) parse as well as letter rows. Null for anything that is not
+ * an array of rows with those two fields well formed.
+ */
+export function parseAnsweredLatencies(value: unknown): AnsweredLatency[] | null {
+  if (!Array.isArray(value)) {
+    return null;
+  }
+  const latencies: AnsweredLatency[] = [];
+  for (const entry of value) {
+    if (!isRecord(entry)) {
+      return null;
+    }
+    const trialIndex = entry.trial_index;
+    const latencyMs = entry.latency_ms;
+    if (!isInteger(trialIndex) || trialIndex < 0) {
+      return null;
+    }
+    if (latencyMs !== null && (!isInteger(latencyMs) || latencyMs < 0)) {
+      return null;
+    }
+    latencies.push({ trialIndex, latencyMs });
+  }
+  return latencies;
+}
+
 const DIRECTION_SET: ReadonlySet<string> = new Set(LANDOLT_DIRECTIONS);
 
 function isLandoltDirection(value: unknown): value is LandoltDirection {

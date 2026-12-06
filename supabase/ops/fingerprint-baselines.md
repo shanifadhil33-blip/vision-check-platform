@@ -81,6 +81,14 @@ Each entry records the output of `supabase/ops/fingerprint.sql` after a verified
 - Table fingerprint (fingerprint.sql): 61dd02e3b843a62789dd019865d2262f (was 1413fe68f0de26ab6f788c105d58b825; changed by the new column distance_events.captured_at)
 - Note: the only change is the new function public.vcp_record_distance_readings (EXECUTE for anon and postgres only) and the column vcp.distance_events.captured_at; table access lines unchanged.
 
+## 20261205120000_vcp_validity_record
+
+- Version: 20261205120000_vcp_validity_record
+- Applied: 6 December 2026
+- Preflight: SAFE TO APPLY. Verify: MIGRATION VERIFIED. Smoke test: SMOKE TEST PASSED (c01 to c07, r1 to r4)
+- RPC surface fingerprint (fingerprint-rpc.sql): 48832bbd6960a336e7f3873d510a25bd (unchanged; two function bodies changed, and this script records names, arguments, grants and settings, not bodies; the bodies were checked by hash in the verify file)
+- Table fingerprint (fingerprint.sql): 8e4c0967fdaea59fb67915a000a00548 (was 61dd02e3b843a62789dd019865d2262f; changed by eight new columns and seven new checks)
+
 ## Parked
 
 - `vcp.calibrations.session_id` is a foreign key with no index. The only FK without one. Negligible at Phase A row counts.

@@ -20,6 +20,7 @@ import type { AnyResponseChoice, ResponseChoice } from "@/lib/db/payloads";
 import type { Json } from "@/lib/db/types";
 import {
   isLandoltState,
+  landoltCrowdingOf,
   landoltRespondedState,
   respondedState,
   type AnyLoopState,
@@ -50,6 +51,8 @@ export type ChoosingPatch = {
   selectedChoice: null;
   positionFailed: false;
   practice?: boolean;
+  /** Landolt C only: the run is crowded. A run saved before the C type existed reads as isolated. */
+  crowded?: boolean;
 };
 
 export function choosingPatch(state: AwaitingState): ChoosingPatch {
@@ -65,8 +68,8 @@ export function choosingPatch(state: AwaitingState): ChoosingPatch {
     selectedChoice: null,
     positionFailed: false as const,
   };
-  if ("practice" in state) {
-    return { ...base, practice: state.practice };
+  if (isLandoltState(state)) {
+    return { ...base, practice: state.practice, crowded: landoltCrowdingOf(state.run) === "crowded" };
   }
   return base;
 }

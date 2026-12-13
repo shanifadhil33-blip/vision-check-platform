@@ -86,6 +86,8 @@ export type RemoteSnapshot = {
   testMode: PhoneTestMode;
   /** The C on screen is a practice C (Landolt C only). */
   practice: boolean;
+  /** The C run is crowded (Landolt C only): the phone adds the ignore-the-bars line. */
+  crowded: boolean;
   /** Which eye to cover, from the C run; null for letters. */
   eyeLine: string | null;
   /** Movement detection only; null whenever the switch is off. */
@@ -113,6 +115,7 @@ const SERVER_SNAPSHOT: RemoteSnapshot = {
   distanceMmRequested: null,
   testMode: "letters",
   practice: false,
+  crowded: false,
   eyeLine: null,
   movement: null,
 };
@@ -127,6 +130,10 @@ let pollInFlight = false;
 let connectInFlight = false;
 let positionInFlight = false;
 let answerInFlight = false;
+/** The presentation the in-flight answer is for; null when no answer is in flight. */
+let answeringPresentationId: string | null = null;
+/** The presentation whose responded state this phone last wrote; it is never answered again. */
+let lastAnsweredPresentationId: string | null = null;
 let disposed = false;
 let choicesShownAtMs: number | null = null;
 let lastHandledPresentationId: string | null = null;
@@ -364,16 +371,24 @@ function applyLoopState(state: AnyLoopState | null, status: string | null): void
         choicesShownAtMs = Date.now();
         lastHandledPresentationId = state.presentationId;
       }
-      patch(choosingPatch(state));
+      // An earlier answer is still sending: a tap now would be dropped, so these choices
+      // show disabled until that answer hands back (unlockNewerChoices).
+      const lockForEarlierAnswer =
+        answerInFlight && state.presentationId !== answeringPresentationId;
+      patch(
+        lockForEarlierAnswer
+          ? { ...choosingPatch(state), choiceLocked: true }
+          : choosingPatch(state),
+      );
     }
     return;
   }
 
   if (state !== null && state.phase === "responded") {
     if (cachedSnapshot.phase === "choosing" || cachedSnapshot.phase === "sent") {
+      // Choices are kept so the answered set stays on screen, greyed out, until the next one.
       patch({
         phase: "waiting",
-        choices: [],
         presentationId: null,
         trialIndex: null,
         choiceLocked: false,
@@ -724,6 +739,40 @@ async function writeRespondedOnce(
   return { ok: false, kind: first.failKind, original: first.original };
 }
 
+/**
+ * Called right after an answer() call hands answerInFlight back. Choices for
+ * another presentation that arrived while it was sending were shown locked;
+ * free them, unless a tap on them is itself sending (selectedChoice set).
+ */
+function unlockNewerChoices(answeredPresentationId: string): void {
+  if (
+    !disposed &&
+    cachedSnapshot.phase === "choosing" &&
+    cachedSnapshot.presentationId !== answeredPresentationId &&
+    cachedSnapshot.choiceLocked &&
+    cachedSnapshot.selectedChoice === null
+  ) {
+    patch({ choiceLocked: false });
+  }
+}
+
+/**
+ * A failed answer shows its error only while its own presentation is on
+ * screen. Once newer choices are up, the error is logged and the screen is
+ * left alone, so it never covers live choices with a Retry for another C.
+ */
+function showSendFailed(presentationId: string, kind: VcpErrorKind, original: unknown): void {
+  if (cachedSnapshot.presentationId !== presentationId) {
+    console.error("Answer failed after newer choices arrived; the screen is left as it is.", original);
+    return;
+  }
+  patch({
+    phase: "send_failed",
+    choiceLocked: false,
+    errorMessage: phoneErrorMessage(kind, "answer"),
+  });
+}
+
 export async function answer(choice: AnyResponseChoice): Promise<void> {
   if (answerInFlight) {
     return;
@@ -740,6 +789,10 @@ export async function answer(choice: AnyResponseChoice): Promise<void> {
   if (presentationId === null || trialIndex === null) {
     return;
   }
+  // Its responded state is already written; a second write would answer it twice.
+  if (presentationId === lastAnsweredPresentationId) {
+    return;
+  }
 
   const existing = sessionStore.getSnapshot().responses[presentationId];
   if (existing !== undefined && existing.state === "pending") {
@@ -747,6 +800,9 @@ export async function answer(choice: AnyResponseChoice): Promise<void> {
   }
 
   answerInFlight = true;
+  answeringPresentationId = presentationId;
+  // Set once this call hands answerInFlight back, so the finally block never clears a later answer's flag.
+  let released = false;
   patch({ choiceLocked: true, selectedChoice: choice });
 
   try {
@@ -767,21 +823,13 @@ export async function answer(choice: AnyResponseChoice): Promise<void> {
           showSessionEnded();
           return;
         }
-        patch({
-          phase: "send_failed",
-          choiceLocked: false,
-          errorMessage: phoneErrorMessage(submitted.error.kind, "answer"),
-        });
+        showSendFailed(presentationId, submitted.error.kind, submitted.error);
         return;
       }
 
       if (submitted.data.state !== "sent" || submitted.data.responseId === null) {
         console.error("Response not confirmed.", submitted.data);
-        patch({
-          phase: "send_failed",
-          choiceLocked: false,
-          errorMessage: phoneErrorMessage("unknown", "answer"),
-        });
+        showSendFailed(presentationId, "unknown", submitted.data);
         return;
       }
       sentEntry = submitted.data;
@@ -789,11 +837,7 @@ export async function answer(choice: AnyResponseChoice): Promise<void> {
 
     if (sentEntry.responseId === null) {
       console.error("Response not confirmed.", sentEntry);
-      patch({
-        phase: "send_failed",
-        choiceLocked: false,
-        errorMessage: phoneErrorMessage("unknown", "answer"),
-      });
+      showSendFailed(presentationId, "unknown", sentEntry);
       return;
     }
 
@@ -809,27 +853,43 @@ export async function answer(choice: AnyResponseChoice): Promise<void> {
         showSessionEnded();
         return;
       }
-      patch({
-        phase: "send_failed",
-        choiceLocked: false,
-        errorMessage: phoneErrorMessage(wrote.kind, "answer"),
-      });
+      showSendFailed(presentationId, wrote.kind, wrote.original);
       return;
     }
 
+    lastAnsweredPresentationId = presentationId;
+    // Only while this presentation is still on screen: newer choices that arrived meanwhile stay live.
+    if (cachedSnapshot.presentationId === presentationId) {
+      patch({
+        phase: "sent",
+        choiceLocked: true,
+        errorMessage: null,
+        lastSentLabel: phoneSentLabel(sentEntry.choice),
+        selectedChoice: null,
+      });
+    }
+    // Released before the nudge, so a tap on choices that arrive during it is sent, not dropped.
+    answerInFlight = false;
+    answeringPresentationId = null;
+    released = true;
+    unlockNewerChoices(presentationId);
     if (channel !== null) {
       await channel.sendNudge("responded");
     }
-    patch({
-      phase: "sent",
-      choiceLocked: true,
-      errorMessage: null,
-      choices: [],
-      lastSentLabel: phoneSentLabel(sentEntry.choice),
-      selectedChoice: null,
-    });
+  } catch (error) {
+    // A throw before the answer was confirmed must not leave "Sending your answer…" locked on screen.
+    // After release the answer is written, so a failed nudge changes nothing here.
+    if (!released) {
+      showSendFailed(presentationId, "unknown", error);
+    } else {
+      console.error(error);
+    }
   } finally {
-    answerInFlight = false;
+    if (!released) {
+      answerInFlight = false;
+      answeringPresentationId = null;
+      unlockNewerChoices(presentationId);
+    }
   }
 }
 
@@ -895,6 +955,8 @@ export function disposeRemote(): void {
   connectInFlight = false;
   positionInFlight = false;
   answerInFlight = false;
+  answeringPresentationId = null;
+  lastAnsweredPresentationId = null;
   choicesShownAtMs = null;
   lastHandledPresentationId = null;
   followedNextSession = false;

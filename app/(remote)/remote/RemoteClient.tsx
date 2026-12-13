@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useSyncExternalStore } from "react";
+import { useEffect, useSyncExternalStore, type ReactNode } from "react";
 import { FADE_CLASS, useFade } from "@/app/(display)/_shared/useFade";
 import {
   PHONE_AT_MARK_BUTTON,
@@ -9,7 +9,11 @@ import {
   phoneGoToMark,
   PHONE_POSITION_FAILED,
 } from "@/lib/acuity/autoStart";
-import { DIRECTION_BUTTON_LABELS, PHONE_NOT_SURE } from "@/lib/acuity/landoltWording";
+import {
+  DIRECTION_BUTTON_LABELS,
+  PHONE_C_IGNORE_BARS,
+  PHONE_NOT_SURE,
+} from "@/lib/acuity/landoltWording";
 import type { LandoltDirection } from "@/lib/acuity/landoltStaircase";
 import {
   PHONE_LINK_INCOMPLETE,
@@ -21,6 +25,7 @@ import {
   PHONE_TRY_AGAIN,
 } from "@/lib/acuity/flowWording";
 import type { SloanLetter } from "@/lib/acuity/sloan";
+import type { AnyResponseChoice } from "@/lib/db/payloads";
 import {
   PHONE_CAMERA_NOTICE,
   PHONE_CAMERA_RESTART_BUTTON,
@@ -349,6 +354,21 @@ export function RemoteScreen({ sessionId, snap }: { sessionId: string | null; sn
 
   if (snap.phase === "waiting" || snap.phase === "sent") {
     const waitingLine = phoneWaitingLine(snap.testMode, snap.everSawTrial);
+    if (snap.testMode === "landolt" || snap.choices.length > 0) {
+      // The answer buttons stay where they were, greyed out and inert, with the status below them.
+      const status = (
+        <WaitingStatus
+          lastSentLabel={snap.lastSentLabel}
+          waitingLine={waitingLine}
+          stillWaiting={snap.stillWaiting}
+        />
+      );
+      return snap.testMode === "landolt" ? (
+        <LandoltAnswerScreen snap={snap} interaction={null} status={status} />
+      ) : (
+        <LetterAnswerScreen snap={snap} interaction={null} status={status} />
+      );
+    }
     return (
       <main className="flex flex-1 flex-col items-center justify-center gap-2 px-6 text-center">
         {snap.lastSentLabel !== null && (
@@ -388,58 +408,144 @@ export function RemoteScreen({ sessionId, snap }: { sessionId: string | null; sn
     snap.choiceLocked ||
     entry?.state === "pending" ||
     entry?.state === "sent";
-  const selected = snap.selectedChoice;
-  const dimOthers = selected !== null;
-  const sending = snap.choiceLocked && snap.selectedChoice !== null;
-  // Movement on only: the camera row takes 104 px, so short windows get compact answer buttons.
-  const compact = snap.movement !== null;
+  const interaction: AnswerInteraction = { disabled, onAnswer: sendAnswer };
 
   if (snap.testMode === "landolt") {
-    const notSureSelected = selected !== null && selected.kind === "direction_not_sure";
-    return (
-      <main className="flex flex-1 flex-col gap-3 px-4 py-6">
-        <p className="text-center text-sm text-neutral-400">{phonePrompt("landolt", snap.practice)}</p>
-        <p className="min-h-5 text-center text-sm text-neutral-200" aria-live="polite">
-          {sending ? "Sending your answer…" : ""}
-        </p>
-        <div className="mx-auto grid w-full max-w-sm grid-cols-3 grid-rows-3 gap-3">
-          {DIRECTION_CELLS.map(({ direction, cell }) => {
-            const isSelected =
-              selected !== null && selected.kind === "direction" && selected.direction === direction;
-            return (
-              <button
-                key={direction}
-                type="button"
-                disabled={disabled}
-                onClick={() => {
-                  void answer({ kind: "direction", direction });
-                }}
-                className={`${cell} ${directionButtonClass(isSelected, dimOthers && !isSelected, compact)}`}
-              >
-                {DIRECTION_BUTTON_LABELS[direction]}
-              </button>
-            );
-          })}
-        </div>
-        <button
-          type="button"
-          disabled={disabled}
-          onClick={() => {
-            void answer({ kind: "direction_not_sure" });
-          }}
-          className={`mx-auto w-full max-w-sm ${choiceButtonClass(
-            notSureSelected,
-            dimOthers && !notSureSelected,
-            "not_sure",
-            compact,
-          )}`}
-        >
-          {PHONE_NOT_SURE}
-        </button>
-      </main>
-    );
+    return <LandoltAnswerScreen snap={snap} interaction={interaction} status={null} />;
   }
+  return <LetterAnswerScreen snap={snap} interaction={interaction} status={null} />;
+}
 
+function sendAnswer(choice: AnyResponseChoice): void {
+  void answer(choice);
+}
+
+/**
+ * The live answer screen passes its disabled state and the tap handler.
+ * null is the waiting screen: every button disabled and dimmed, no selected
+ * state, and no click handler at all, so nothing there can reach answer().
+ */
+type AnswerInteraction = {
+  disabled: boolean;
+  onAnswer: (choice: AnyResponseChoice) => void;
+};
+
+/** Status lines under the greyed buttons, in the waiting screen's wording and order. */
+function WaitingStatus({
+  lastSentLabel,
+  waitingLine,
+  stillWaiting,
+}: {
+  lastSentLabel: string | null;
+  waitingLine: string;
+  stillWaiting: boolean;
+}) {
+  return (
+    <div role="status" className="flex flex-col items-center gap-2 text-center">
+      {lastSentLabel !== null && <p className="text-neutral-200">{`Answer sent: ${lastSentLabel}`}</p>}
+      <p className="text-neutral-300">{waitingLine}</p>
+      <StillWaitingLine show={stillWaiting} />
+    </div>
+  );
+}
+
+function answerScreenLook(snap: RemoteSnapshot, interaction: AnswerInteraction | null) {
+  // Waiting: no selection, and every button dimmed as the unchosen ones are while sending.
+  const selected = interaction === null ? null : snap.selectedChoice;
+  // Choices that arrived while an earlier answer is still sending: locked with nothing chosen
+  // (only remoteController's earlier-answer lock does this), so they look disabled and say why.
+  const lockedForEarlierAnswer = interaction !== null && snap.choiceLocked && selected === null;
+  return {
+    selected,
+    dimOthers: interaction === null || selected !== null || lockedForEarlierAnswer,
+    sending:
+      interaction !== null &&
+      snap.choiceLocked &&
+      (snap.selectedChoice !== null || lockedForEarlierAnswer),
+    // Movement on only: the camera row takes 104 px, so short windows get compact answer buttons.
+    compact: snap.movement !== null,
+  };
+}
+
+function LandoltAnswerScreen({
+  snap,
+  interaction,
+  status,
+}: {
+  snap: RemoteSnapshot;
+  interaction: AnswerInteraction | null;
+  status: ReactNode;
+}) {
+  const { selected, dimOthers, sending, compact } = answerScreenLook(snap, interaction);
+  const disabled = interaction === null ? true : interaction.disabled;
+  const notSureSelected = selected !== null && selected.kind === "direction_not_sure";
+  return (
+    <main className="flex flex-1 flex-col gap-3 px-4 py-6">
+      <p className="text-center text-sm text-neutral-400">{phonePrompt("landolt", snap.practice)}</p>
+      {snap.crowded && (
+        <p className="text-center text-sm text-neutral-200">{PHONE_C_IGNORE_BARS}</p>
+      )}
+      <p className="min-h-5 text-center text-sm text-neutral-200" aria-live="polite">
+        {sending ? "Sending your answer…" : ""}
+      </p>
+      <div className="mx-auto grid w-full max-w-sm grid-cols-3 grid-rows-3 gap-3">
+        {DIRECTION_CELLS.map(({ direction, cell }) => {
+          const isSelected =
+            selected !== null && selected.kind === "direction" && selected.direction === direction;
+          return (
+            <button
+              key={direction}
+              type="button"
+              disabled={disabled}
+              onClick={
+                interaction === null
+                  ? undefined
+                  : () => {
+                      interaction.onAnswer({ kind: "direction", direction });
+                    }
+              }
+              className={`${cell} ${directionButtonClass(isSelected, dimOthers && !isSelected, compact)}`}
+            >
+              {DIRECTION_BUTTON_LABELS[direction]}
+            </button>
+          );
+        })}
+      </div>
+      <button
+        type="button"
+        disabled={disabled}
+        onClick={
+          interaction === null
+            ? undefined
+            : () => {
+                interaction.onAnswer({ kind: "direction_not_sure" });
+              }
+        }
+        className={`mx-auto w-full max-w-sm ${choiceButtonClass(
+          notSureSelected,
+          dimOthers && !notSureSelected,
+          "not_sure",
+          compact,
+        )}`}
+      >
+        {PHONE_NOT_SURE}
+      </button>
+      {status}
+    </main>
+  );
+}
+
+function LetterAnswerScreen({
+  snap,
+  interaction,
+  status,
+}: {
+  snap: RemoteSnapshot;
+  interaction: AnswerInteraction | null;
+  status: ReactNode;
+}) {
+  const { selected, dimOthers, sending, compact } = answerScreenLook(snap, interaction);
+  const disabled = interaction === null ? true : interaction.disabled;
   return (
     <main className="flex flex-1 flex-col gap-3 px-4 py-6">
       <p className="text-center text-sm text-neutral-400">
@@ -462,9 +568,13 @@ export function RemoteScreen({ sessionId, snap }: { sessionId: string | null; sn
               key={letter}
               type="button"
               disabled={disabled}
-              onClick={() => {
-                void answer({ kind: "letter", letter });
-              }}
+              onClick={
+                interaction === null
+                  ? undefined
+                  : () => {
+                      interaction.onAnswer({ kind: "letter", letter });
+                    }
+              }
               className={choiceButtonClass(isSelected, dimOthers && !isSelected, "letter", compact)}
             >
               {letter}
@@ -474,9 +584,13 @@ export function RemoteScreen({ sessionId, snap }: { sessionId: string | null; sn
         <button
           type="button"
           disabled={disabled}
-          onClick={() => {
-            void answer({ kind: "not_sure" });
-          }}
+          onClick={
+            interaction === null
+              ? undefined
+              : () => {
+                  interaction.onAnswer({ kind: "not_sure" });
+                }
+          }
           className={choiceButtonClass(
             selected !== null && selected.kind === "not_sure",
             dimOthers && !(selected !== null && selected.kind === "not_sure"),
@@ -487,6 +601,7 @@ export function RemoteScreen({ sessionId, snap }: { sessionId: string | null; sn
           Not sure
         </button>
       </div>
+      {status}
     </main>
   );
 }

@@ -72,10 +72,38 @@ describe("choosingPatch", () => {
       selectedChoice: null,
       positionFailed: false,
       practice: true,
+      crowded: false,
     });
     expect(choosingPatch(awaitingC(false)).practice).toBe(false);
     expect(testModeOf(awaitingC(false))).toBe("landolt");
     expect(testModeOf(awaitingLetter())).toBe("letters");
+  });
+});
+
+describe("choosingPatch crowded (U7)", () => {
+  function awaitingCrowdedC() {
+    const state = parseAnyLoopState(
+      landoltAwaitingResponseState({
+        trialIndex: 2,
+        presentationId: "p-2",
+        practice: false,
+        run: { ...C_RUN, crowding: "crowded" },
+      }),
+    );
+    if (state === null || state.phase !== "awaiting_response") {
+      throw new Error("setup");
+    }
+    return state;
+  }
+
+  it("a crowded C run sets crowded; a C run with no crowding key reads as isolated", () => {
+    expect(choosingPatch(awaitingCrowdedC()).crowded).toBe(true);
+    expect(choosingPatch(awaitingC(false)).crowded).toBe(false);
+    expect(choosingPatch(awaitingC(true)).crowded).toBe(false);
+  });
+
+  it("a letter state carries no crowded key", () => {
+    expect("crowded" in choosingPatch(awaitingLetter())).toBe(false);
   });
 });
 

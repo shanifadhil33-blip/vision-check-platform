@@ -3,9 +3,14 @@
 import { useEffect, useRef } from "react";
 import { mmToCssPx } from "@/lib/calibration";
 import { letterHeightMmForLogMar } from "@/lib/acuity/logmar";
-import { measureInkBounds, type InkBounds } from "@/lib/acuity/measure";
+import type { InkBounds } from "@/lib/acuity/measure";
 import type { LandoltDirection } from "@/lib/acuity/landoltStaircase";
-import { fillLandoltAt } from "@/app/(display)/display/_render/landoltFill";
+import {
+  drawLandoltTarget,
+  landoltCanvasSideDevicePx,
+  landoltTargetSideCssPx,
+  type LandoltReadBack,
+} from "@/app/(display)/display/_render/landoltFill";
 
 /**
  * What the canvas drew, read back after drawing. The trial index, direction
@@ -16,6 +21,9 @@ export type LandoltMeasurement = {
   drawnTrialIndex: number;
   drawnDirection: LandoltDirection;
   drawnStepIndex: number;
+  /** The crowded prop the target was drawn with: true when the four bars went on. */
+  drawnCrowded: boolean;
+  /** The C alone, measured before any bar is drawn. */
   inkBounds: InkBounds | null;
   canvasWidthDevicePx: number;
   canvasHeightDevicePx: number;
@@ -28,13 +36,18 @@ type LandoltCanvasProps = {
   distanceMm: number;
   cssPxPerMm: number;
   devicePixelRatio: number;
+  /** Four bars around the C (landoltShape.ts). Left out: the C alone, as before. */
+  crowded?: boolean;
   onMeasured?: ((measurement: LandoltMeasurement) => void) | undefined;
+  /** Size check page only: the drawn alpha values (drawLandoltTarget). The test page passes none. */
+  onReadBack?: LandoltReadBack | undefined;
 };
 
 /**
- * One Landolt C, alone, on white. Box height = letterHeightMmForLogMar at the
+ * One Landolt C on white, alone or inside its four bars. Box height = letterHeightMmForLogMar at the
  * step and distance, then mm to CSS px from the calibration, then CSS px to
- * device px by the pixel ratio, exactly as the letters.
+ * device px by the pixel ratio, exactly as the letters. A crowded canvas is
+ * 9/5 of that box on each side, with the C centred in it.
  */
 export function LandoltCanvas({
   trialIndex,
@@ -43,12 +56,15 @@ export function LandoltCanvas({
   distanceMm,
   cssPxPerMm,
   devicePixelRatio,
+  crowded = false,
   onMeasured,
+  onReadBack,
 }: LandoltCanvasProps) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
 
   const letterHeightMm = letterHeightMmForLogMar(stepIndex / 10, distanceMm);
   const letterHeightCssPx = mmToCssPx(letterHeightMm, cssPxPerMm);
+  const targetSideCssPx = landoltTargetSideCssPx(letterHeightCssPx, crowded);
 
   useEffect(() => {
     const canvas = canvasRef.current;
@@ -57,43 +73,49 @@ export function LandoltCanvas({
     }
 
     const dpr = devicePixelRatio;
-    const sizeCssPx = letterHeightCssPx;
-    const widthDevicePx = Math.max(1, Math.round(sizeCssPx * dpr));
-    const heightDevicePx = Math.max(1, Math.round(sizeCssPx * dpr));
+    const sideDevicePx = landoltCanvasSideDevicePx(targetSideCssPx, dpr);
+    const widthDevicePx = sideDevicePx;
+    const heightDevicePx = sideDevicePx;
     canvas.width = widthDevicePx;
     canvas.height = heightDevicePx;
-    canvas.style.width = `${sizeCssPx}px`;
-    canvas.style.height = `${sizeCssPx}px`;
+    canvas.style.width = `${targetSideCssPx}px`;
+    canvas.style.height = `${targetSideCssPx}px`;
 
     const ctx = canvas.getContext("2d", { willReadFrequently: true });
     if (ctx === null) {
       return;
     }
 
-    // Transparent clear so alpha marks ink only for measurement.
-    ctx.setTransform(1, 0, 0, 1, 0, 0);
-    ctx.clearRect(0, 0, widthDevicePx, heightDevicePx);
-    fillLandoltAt(ctx, direction, dpr, sizeCssPx, 0, 0);
-
-    const image = ctx.getImageData(0, 0, widthDevicePx, heightDevicePx);
-    const inkBounds = measureInkBounds(image.data, widthDevicePx, heightDevicePx);
+    // Draws the C, measures it, then the bars (crowded only), then the white behind.
+    const inkBounds = drawLandoltTarget(ctx, {
+      direction,
+      dpr,
+      letterHeightCssPx,
+      crowded,
+      sideDevicePx,
+      ...(onReadBack === undefined ? {} : { onReadBack }),
+    });
 
     onMeasured?.({
       drawnTrialIndex: trialIndex,
       drawnDirection: direction,
       drawnStepIndex: stepIndex,
+      drawnCrowded: crowded,
       inkBounds,
       canvasWidthDevicePx: widthDevicePx,
       canvasHeightDevicePx: heightDevicePx,
     });
-
-    // White chart background behind the ink (destination-over).
-    ctx.setTransform(1, 0, 0, 1, 0, 0);
-    ctx.globalCompositeOperation = "destination-over";
-    ctx.fillStyle = "#ffffff";
-    ctx.fillRect(0, 0, widthDevicePx, heightDevicePx);
-    ctx.globalCompositeOperation = "source-over";
-  }, [trialIndex, direction, stepIndex, letterHeightCssPx, devicePixelRatio, onMeasured]);
+  }, [
+    trialIndex,
+    direction,
+    stepIndex,
+    letterHeightCssPx,
+    targetSideCssPx,
+    crowded,
+    devicePixelRatio,
+    onMeasured,
+    onReadBack,
+  ]);
 
   return (
     <canvas
@@ -102,8 +124,8 @@ export function LandoltCanvas({
       style={{
         display: "block",
         backgroundColor: "#ffffff",
-        width: `${letterHeightCssPx}px`,
-        height: `${letterHeightCssPx}px`,
+        width: `${targetSideCssPx}px`,
+        height: `${targetSideCssPx}px`,
       }}
     />
   );

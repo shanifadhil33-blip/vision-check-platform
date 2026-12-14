@@ -64,13 +64,13 @@ describe("landoltTestQualityPayload", () => {
     });
   });
 
-  it("test-floor: bounded reason, final step -1 and 6/5", () => {
-    expect(quality({ kind: "test-floor", stepIndex: -1 })).toEqual({
+  it("test-floor: bounded reason, final step -3 and 6/3", () => {
+    expect(quality({ kind: "test-floor", stepIndex: -3 })).toEqual({
       ...COMMON,
       screen_limited: false,
       bounded_result_reason: "test-floor",
-      final_logmar_step_index: -1,
-      final_snellen_label: "6/5",
+      final_logmar_step_index: -3,
+      final_snellen_label: "6/3",
     });
   });
 
@@ -140,6 +140,7 @@ describe("landoltPresentationPayload", () => {
     const payload = landoltPresentationPayload({
       shown: { trialIndex: 5, stepIndex: 10, direction: "left", practice: true },
       eye: "left",
+      crowding: "isolated",
       distanceMm: 3000,
       cssPxPerMm: 4,
       devicePixelRatio: 2,
@@ -173,9 +174,9 @@ describe("landoltPresentationPayload", () => {
 describe("landoltTestStartedPayload", () => {
   it("has exactly the agreed keys, in order", () => {
     expect(JSON.stringify(landoltTestStartedPayload({ run: RUN, distanceMm: 2000 }))).toBe(
-      `{"test_mode":"landolt","eye":"right","correction":"glasses","distance_mm":2000,"step_indices":[0,1,2,3,4,5,6,7,8,9,10],"finest_limited_by":"screen-resolution","coarsest_limited_by":"requested-bound","client_build":"${LANDOLT_CLIENT_BUILD}"}`,
+      `{"test_mode":"landolt","eye":"right","correction":"glasses","crowding":"isolated","distance_mm":2000,"step_indices":[0,1,2,3,4,5,6,7,8,9,10],"finest_limited_by":"screen-resolution","coarsest_limited_by":"requested-bound","client_build":"${LANDOLT_CLIENT_BUILD}"}`,
     );
-    expect(LANDOLT_CLIENT_BUILD).toBe("m7-landolt-1");
+    expect(LANDOLT_CLIENT_BUILD).toBe("m10-landolt-crowding-1");
   });
 });
 

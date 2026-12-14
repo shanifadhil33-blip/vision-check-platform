@@ -149,6 +149,56 @@ export function traceLandoltPath(sink: LandoltPathSink, direction: LandoltDirect
   sink.closePath();
 }
 
+/*
+ * Crowded C: four bars around the C, all in stroke units (1 unit = stroke =
+ * 1/5 of the C's outer diameter), so they scale with the C. The whole target
+ * is a 9 x 9 unit square with the 5 x 5 C centred in it (C at 2..7 both
+ * ways). Each bar is 1 unit thick and 5 units long, centred on one side of
+ * the C, with exactly 1 unit between the C's outer edge and the bar's inner
+ * edge. These are the only place the crowded geometry is defined.
+ */
+/** Side of the whole crowded target in stroke units. */
+export const LANDOLT_CROWDED_BOX_UNITS = 9;
+export const LANDOLT_CROWDING_BAR_THICKNESS_UNITS = 1;
+export const LANDOLT_CROWDING_BAR_LENGTH_UNITS = 5;
+/** Clear space between the C's outer edge and each bar's inner edge. */
+export const LANDOLT_CROWDING_GAP_UNITS = 1;
+/** Where the C's 5-unit box starts inside the crowded box, on both axes. */
+export const LANDOLT_CROWDED_C_OFFSET_UNITS = (LANDOLT_CROWDED_BOX_UNITS - LANDOLT_BOX_UNITS) / 2;
+/**
+ * The crowded target's side over the C's size (9/5), wide and tall. The one
+ * definition: the test's fit rule, the canvas and the size check page read it.
+ */
+export const LANDOLT_CROWDED_SIZE_MULTIPLE = LANDOLT_CROWDED_BOX_UNITS / LANDOLT_BOX_UNITS;
+
+export type CrowdingBarSide = "top" | "bottom" | "left" | "right";
+
+/** One bar rectangle in crowded-box units, origin at the box's top left. */
+export type CrowdingBarUnits = {
+  readonly side: CrowdingBarSide;
+  readonly xUnits: number;
+  readonly yUnits: number;
+  readonly widthUnits: number;
+  readonly heightUnits: number;
+};
+
+/** The four bars, top, bottom, left, right, in crowded-box units. */
+export function landoltCrowdedBars(): readonly CrowdingBarUnits[] {
+  const thicknessUnits = LANDOLT_CROWDING_BAR_THICKNESS_UNITS;
+  const lengthUnits = LANDOLT_CROWDING_BAR_LENGTH_UNITS;
+  const alongStartUnits = (LANDOLT_CROWDED_BOX_UNITS - lengthUnits) / 2;
+  const cStartUnits = LANDOLT_CROWDED_C_OFFSET_UNITS;
+  const cEndUnits = cStartUnits + LANDOLT_BOX_UNITS;
+  const nearOuterUnits = cStartUnits - LANDOLT_CROWDING_GAP_UNITS - thicknessUnits;
+  const farInnerUnits = cEndUnits + LANDOLT_CROWDING_GAP_UNITS;
+  return [
+    { side: "top", xUnits: alongStartUnits, yUnits: nearOuterUnits, widthUnits: lengthUnits, heightUnits: thicknessUnits },
+    { side: "bottom", xUnits: alongStartUnits, yUnits: farInnerUnits, widthUnits: lengthUnits, heightUnits: thicknessUnits },
+    { side: "left", xUnits: nearOuterUnits, yUnits: alongStartUnits, widthUnits: thicknessUnits, heightUnits: lengthUnits },
+    { side: "right", xUnits: farInnerUnits, yUnits: alongStartUnits, widthUnits: thicknessUnits, heightUnits: lengthUnits },
+  ];
+}
+
 export type LandoltSizesMm = {
   outerDiameterMm: number;
   ringWidthMm: number;

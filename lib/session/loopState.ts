@@ -2,11 +2,12 @@ import type { SloanLetter } from "@/lib/acuity/sloan";
 import { SLOAN_LETTERS } from "@/lib/acuity/sloan";
 import { COARSEST_TESTED_STEP_INDEX, FINEST_TESTED_STEP_INDEX } from "@/lib/acuity/testLevels";
 import {
+  C_FINEST_STEP_INDEX,
   LANDOLT_DIRECTIONS,
   type CResult,
   type LandoltDirection,
 } from "@/lib/acuity/landoltStaircase";
-import type { LandoltEye } from "@/lib/acuity/landoltWording";
+import type { LandoltCrowding, LandoltEye } from "@/lib/acuity/landoltWording";
 import type { Json } from "@/lib/db/types";
 
 export type RunContext = {
@@ -48,10 +49,23 @@ export type LoopState =
     };
 
 /**
- * A Landolt C run: the letter run fields plus the test mode and the eye.
- * Letter runs never carry these two keys, so letter JSON is unchanged.
+ * A Landolt C run: the letter run fields plus the test mode, the eye and the
+ * C type. Letter runs never carry these keys, so letter JSON is unchanged.
+ *
+ * crowding is optional because C states saved before the C type existed have
+ * no such key: those runs were all isolated, and landoltCrowdingOf reads a
+ * missing key as "isolated". The C page always writes it on a new run.
  */
-export type LandoltRunContext = RunContext & { testMode: "landolt"; eye: LandoltEye };
+export type LandoltRunContext = RunContext & {
+  testMode: "landolt";
+  eye: LandoltEye;
+  crowding?: LandoltCrowding;
+};
+
+/** The C type of a run; a run saved before the C type existed is isolated. */
+export function landoltCrowdingOf(run: LandoltRunContext): LandoltCrowding {
+  return run.crowding ?? "isolated";
+}
 
 /**
  * Landolt C loop states. Kept out of LoopState so the letter page, which
@@ -95,6 +109,8 @@ const DIRECTION_SET: ReadonlySet<string> = new Set(LANDOLT_DIRECTIONS);
 
 const EYES: ReadonlySet<string> = new Set(["right", "left", "both"]);
 
+const CROWDINGS: ReadonlySet<string> = new Set(["isolated", "crowded"]);
+
 const SESSION_UUID_RE =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
@@ -124,7 +140,14 @@ function isLimit(
   return typeof value === "string" && LIMITS.has(value);
 }
 
-function parseStepIndices(value: unknown): number[] | null {
+/**
+ * finestStepIndex defaults to the letter floor, so every letter caller gets
+ * exactly the check it had before. Only the Landolt C parser passes its own.
+ */
+function parseStepIndices(
+  value: unknown,
+  finestStepIndex: number = FINEST_TESTED_STEP_INDEX,
+): number[] | null {
   if (!Array.isArray(value) || value.length === 0) {
     return null;
   }
@@ -133,7 +156,7 @@ function parseStepIndices(value: unknown): number[] | null {
     if (
       typeof entry !== "number" ||
       !Number.isInteger(entry) ||
-      entry < FINEST_TESTED_STEP_INDEX ||
+      entry < finestStepIndex ||
       entry > COARSEST_TESTED_STEP_INDEX
     ) {
       return null;
@@ -161,14 +184,17 @@ function parseVoidedTrialIndices(value: unknown): number[] | null {
   return voidedTrialIndices;
 }
 
-export function parseRunContext(value: unknown): RunContext | null {
+export function parseRunContext(
+  value: unknown,
+  finestStepIndex: number = FINEST_TESTED_STEP_INDEX,
+): RunContext | null {
   if (!isRecord(value)) {
     return null;
   }
   if (typeof value.correction !== "string" || !CORRECTIONS.has(value.correction)) {
     return null;
   }
-  const stepIndices = parseStepIndices(value.stepIndices);
+  const stepIndices = parseStepIndices(value.stepIndices, finestStepIndex);
   if (stepIndices === null) {
     return null;
   }
@@ -291,18 +317,29 @@ export function parseLandoltRunContext(value: unknown): LandoltRunContext | null
   if (typeof eye !== "string" || !EYES.has(eye)) {
     return null;
   }
-  const base = parseRunContext(value);
+  const crowding = value.crowding;
+  if (crowding !== undefined && (typeof crowding !== "string" || !CROWDINGS.has(crowding))) {
+    return null;
+  }
+  const base = parseRunContext(value, C_FINEST_STEP_INDEX);
   if (base === null) {
     return null;
   }
-  return { ...base, testMode: "landolt", eye: eye as LandoltEye };
+  const parsed: LandoltRunContext = { ...base, testMode: "landolt", eye: eye as LandoltEye };
+  // A missing key (a state saved before the C type existed) stays missing, so
+  // that state writes back byte for byte; landoltCrowdingOf reads it as isolated.
+  if (crowding !== undefined) {
+    parsed.crowding = crowding as LandoltCrowding;
+  }
+  return parsed;
 }
 
+/** C step bounds: -3 to 10. Letter results never come through here. */
 function isStepIndex(value: unknown): value is number {
   return (
     typeof value === "number" &&
     Number.isInteger(value) &&
-    value >= FINEST_TESTED_STEP_INDEX &&
+    value >= C_FINEST_STEP_INDEX &&
     value <= COARSEST_TESTED_STEP_INDEX
   );
 }
@@ -316,7 +353,7 @@ export function parseCResult(value: unknown): CResult | null {
     return isStepIndex(value.stepIndex) ? { kind, stepIndex: value.stepIndex } : null;
   }
   if (kind === "test-floor") {
-    return value.stepIndex === FINEST_TESTED_STEP_INDEX ? { kind, stepIndex: -1 } : null;
+    return value.stepIndex === C_FINEST_STEP_INDEX ? { kind, stepIndex: C_FINEST_STEP_INDEX } : null;
   }
   if (kind === "not-measurable") {
     return isStepIndex(value.coarsestStepIndex)
@@ -527,6 +564,9 @@ function runJson(run: RunContext): Json {
   if (isLandoltRun(run)) {
     body.testMode = run.testMode;
     body.eye = run.eye;
+    if (run.crowding !== undefined) {
+      body.crowding = run.crowding;
+    }
   }
   return body;
 }

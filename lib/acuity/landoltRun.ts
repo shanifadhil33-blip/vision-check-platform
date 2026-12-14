@@ -11,7 +11,7 @@
 import type { RunContext } from "@/lib/session/loopState";
 import { CORRECTION_OPTIONS } from "./resultWording";
 import { metresText } from "./distanceSetup";
-import { customerLabelForStep } from "./resultLabel";
+import { landoltLabelForStep } from "./landoltLabel";
 import {
   C_COARSEST_STEP_INDEX,
   LANDOLT_DIRECTIONS,
@@ -26,7 +26,9 @@ import {
   type LandoltDirection,
 } from "./landoltStaircase";
 import {
+  CROWDING_RESULT_LABELS,
   EYE_LABELS,
+  MSG_CHOOSE_CROWDING,
   MSG_CHOOSE_EYE,
   OUTCOME_FAILED,
   OUTCOME_NOT_FINISHED,
@@ -34,6 +36,7 @@ import {
   RESULT_BELOW_RANGE,
   RESULT_INCONSISTENT,
   RESULT_TEST_FLOOR,
+  type LandoltCrowding,
   type LandoltEye,
 } from "./landoltWording";
 import { MSG_CHOOSE_WEARING } from "./flowWording";
@@ -174,12 +177,25 @@ export function voidC(plan: LandoltPlan, shown: PlannedC, random: () => number):
   return { ...plan, staircase: recordCTrial(plan.staircase, "void") };
 }
 
-export type LandoltStartHint = "eye" | "wearing" | "distance" | null;
+/**
+ * The fit rule for the C type: the C alone, or the C inside its bars (9/5 wide
+ * and tall). The one mapping, used by the C test and the size check page.
+ */
+export function landoltTestFormat(crowding: LandoltCrowding): "single" | "landolt-crowded" {
+  return crowding === "crowded" ? "landolt-crowded" : "single";
+}
 
-/** Order is fixed: eye, then what is worn, then the distance tick box. */
+export type LandoltStartHint = "eye" | "wearing" | "crowding" | "distance" | null;
+
+/**
+ * Order is fixed: eye, then what is worn, then the C type, then the distance
+ * tick box. crowding null means the C type has not been chosen; a caller that
+ * leaves it out is not asking about it.
+ */
 export function landoltStartHint(input: {
   eye: LandoltEye | null;
   correction: RunContext["correction"] | null;
+  crowding?: LandoltCrowding | null;
   distanceConfirmed: boolean;
 }): LandoltStartHint {
   if (input.eye === null) {
@@ -187,6 +203,9 @@ export function landoltStartHint(input: {
   }
   if (input.correction === null) {
     return "wearing";
+  }
+  if (input.crowding === null) {
+    return "crowding";
   }
   if (!input.distanceConfirmed) {
     return "distance";
@@ -201,6 +220,9 @@ export function landoltStartMessage(hint: LandoltStartHint, distanceMm: number):
   if (hint === "wearing") {
     return MSG_CHOOSE_WEARING;
   }
+  if (hint === "crowding") {
+    return MSG_CHOOSE_CROWDING;
+  }
   if (hint === "distance") {
     return msgDistanceNotConfirmed(distanceMm);
   }
@@ -211,24 +233,31 @@ export function landoltStartMessage(hint: LandoltStartHint, distanceMm: number):
 export function landoltResultLine(result: CResult): string {
   switch (result.kind) {
     case "measured":
-      return `Approximately ${customerLabelForStep(result.stepIndex)}`;
+      return `Approximately ${landoltLabelForStep(result.stepIndex)}`;
     case "test-floor":
       return RESULT_TEST_FLOOR;
     case "screen-limited":
-      return `${customerLabelForStep(result.stepIndex)} or better. This screen can’t show smaller sizes reliably.`;
+      return `${landoltLabelForStep(result.stepIndex)} or better. This screen can’t show smaller sizes reliably.`;
     case "not-measurable":
       if (result.coarsestStepIndex >= C_COARSEST_STEP_INDEX) {
         return RESULT_BELOW_RANGE;
       }
-      return `Below the largest size this screen can show (${customerLabelForStep(result.coarsestStepIndex)})`;
+      return `Below the largest size this screen can show (${landoltLabelForStep(result.coarsestStepIndex)})`;
     case "inconsistent":
       return RESULT_INCONSISTENT;
   }
 }
 
+/** "C type: Isolated" or "C type: Crowded", shown with the eye and wearing lines. */
+export function cTypeLine(crowding: LandoltCrowding): string {
+  return `C type: ${CROWDING_RESULT_LABELS[crowding]}`;
+}
+
+/** crowding, when given, adds the C type line straight after the wearing line. */
 export function landoltDetailLines(input: {
   eye: LandoltEye;
   correction: RunContext["correction"];
+  crowding?: LandoltCrowding;
   distanceMm: number;
   scoredCount: number;
   notSureCount: number;
@@ -236,6 +265,7 @@ export function landoltDetailLines(input: {
   return [
     `Eye tested: ${EYE_LABELS[input.eye]}`,
     `Wearing: ${CORRECTION_OPTIONS[input.correction]}`,
+    ...(input.crowding === undefined ? [] : [cTypeLine(input.crowding)]),
     `Distance: ${metresText(input.distanceMm)}`,
     `Cs answered: ${input.scoredCount} (practice not counted)`,
     `Not sure answers: ${input.notSureCount}`,
@@ -255,7 +285,7 @@ export type LandoltSizeRow = {
 export function landoltSizeRows(attempts: readonly CAttempt[]): LandoltSizeRow[] {
   return attempts.map((attempt) => ({
     stepIndex: attempt.stepIndex,
-    size: customerLabelForStep(attempt.stepIndex),
+    size: landoltLabelForStep(attempt.stepIndex),
     cs: attempt.correct + attempt.wrong,
     correct: attempt.correct,
     wrong: attempt.wrong,

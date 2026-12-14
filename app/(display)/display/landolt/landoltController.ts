@@ -24,17 +24,22 @@ import {
   checkDistanceBeforeStart,
   DEFAULT_TEST_DISTANCE_MM,
   msgDistanceNotConfirmed,
-  msgScreenCannotShow,
   MSG_SETUP_FAILED,
   storedDistanceMatches,
   type DistanceConfirmation,
 } from "@/lib/acuity/distanceSetup";
 import { STOPPED_HEADING } from "@/lib/acuity/flowWording";
-import type { CResult, LandoltAnswer, LandoltDirection } from "@/lib/acuity/landoltStaircase";
+import {
+  C_FINEST_STEP_INDEX,
+  type CResult,
+  type LandoltAnswer,
+  type LandoltDirection,
+} from "@/lib/acuity/landoltStaircase";
 import {
   answerC,
   inPractice,
   landoltSizeRows,
+  landoltTestFormat,
   planNextC,
   practiceStepIndex,
   startLandoltPlan,
@@ -57,6 +62,8 @@ import {
 import {
   MSG_C_CONNECTION,
   MSG_C_NOT_MEASURED,
+  msgCScreenCannotShow,
+  type LandoltCrowding,
   type LandoltEye,
 } from "@/lib/acuity/landoltWording";
 import { getAnsweredLatencies, setSessionState as rpcSetSessionState } from "@/lib/db/rpc";
@@ -66,6 +73,7 @@ import {
   isLandoltRun,
   isLandoltState,
   landoltAwaitingResponseState,
+  landoltCrowdingOf,
   landoltCompleteState,
   parseAnyLoopState,
   readyState,
@@ -82,6 +90,7 @@ import { releaseScreenAwake, requestScreenAwake } from "@/app/(display)/display/
 import type { LandoltMeasurement } from "./LandoltCanvas";
 import {
   cSizeClosedPayload,
+  drawnCMatchesPlan,
   LANDOLT_CLIENT_BUILD,
   landoltPresentationPayload,
   landoltScoredVoidCount,
@@ -124,6 +133,8 @@ export type LandoltSnapshot = {
   devicePixelRatio: number | null;
   eye: LandoltEye | null;
   correction: RunContext["correction"] | null;
+  /** Isolated or crowded C for this run; every C of the run, practice too, is drawn this way. */
+  crowding: LandoltCrowding | null;
   result: CResult | null;
   scoredCount: number;
   notSureCount: number;
@@ -172,6 +183,7 @@ const SERVER_SNAPSHOT: LandoltSnapshot = {
   devicePixelRatio: null,
   eye: null,
   correction: null,
+  crowding: null,
   result: null,
   scoredCount: 0,
   notSureCount: 0,
@@ -648,6 +660,14 @@ function currentStepForSetup(): number | null {
   return plan.staircase.status === "running" ? plan.staircase.currentStepIndex : null;
 }
 
+/**
+ * The C type for the "nothing fits" message: the run's, else the one shown on
+ * screen, else isolated (today's wording).
+ */
+function cannotShowCrowding(): LandoltCrowding {
+  return run === null ? (cachedSnapshot.crowding ?? "isolated") : landoltCrowdingOf(run);
+}
+
 function evaluateSetup(viewport?: {
   viewportWidthCssPx: number;
   viewportHeightCssPx: number;
@@ -656,6 +676,7 @@ function evaluateSetup(viewport?: {
     return null;
   }
   const probe = setupProbe();
+  const crowding: LandoltCrowding = run === null ? "isolated" : landoltCrowdingOf(run);
   let drawableStepIndices: number[] = [];
   try {
     drawableStepIndices = computeTestLevels({
@@ -664,7 +685,8 @@ function evaluateSetup(viewport?: {
       cssPxPerMm: calibration.cssPxPerMm,
       viewportWidthCssPx: viewport?.viewportWidthCssPx ?? probe.viewportWidthCssPx,
       viewportHeightCssPx: viewport?.viewportHeightCssPx ?? probe.viewportHeightCssPx,
-      format: "single",
+      format: landoltTestFormat(crowding),
+      finestStepIndex: C_FINEST_STEP_INDEX,
     }).stepIndices;
   } catch (error) {
     console.error(error);
@@ -1223,6 +1245,7 @@ async function finishRun(): Promise<void> {
     result,
     eye: currentRun.eye,
     correction: currentRun.correction,
+    crowding: landoltCrowdingOf(currentRun),
     ...snapshotCounts(),
     currentTrialIndex: null,
     currentStepIndex: null,
@@ -1511,7 +1534,10 @@ async function presentNextC(): Promise<void> {
   const currentRun = run;
   if (currentPlan === null || currentRun === null || calibration === null) {
     fail(
-      msgScreenCannotShow(cachedSnapshot.distanceMm ?? DEFAULT_TEST_DISTANCE_MM),
+      msgCScreenCannotShow(
+        cachedSnapshot.distanceMm ?? DEFAULT_TEST_DISTANCE_MM,
+        cannotShowCrowding(),
+      ),
       "plan_missing",
     );
     return;
@@ -1540,6 +1566,7 @@ async function presentNextC(): Promise<void> {
     phase: "presenting",
     eye: currentRun.eye,
     correction: currentRun.correction,
+    crowding: landoltCrowdingOf(currentRun),
     currentTrialIndex: trialIndex,
     currentStepIndex: shown.stepIndex,
     currentDirection: shown.direction,
@@ -1573,15 +1600,16 @@ async function acceptMeasurement(measurement: LandoltMeasurement): Promise<void>
     // A canvas from an earlier C finished drawing late; it is not this C.
     return;
   }
-  if (
-    measurement.drawnDirection !== trial.shown.direction ||
-    measurement.drawnStepIndex !== trial.shown.stepIndex
-  ) {
+  const currentRun = run;
+  if (currentRun === null) {
+    return;
+  }
+  // Direction, size and the bars: a C drawn with or without bars against the run's C type is not saved.
+  if (!drawnCMatchesPlan(measurement, trial.shown, landoltCrowdingOf(currentRun))) {
     fail(MSG_SESSION_CANNOT_CONTINUE, "drawn_c_differs_from_planned_c");
     return;
   }
-  const currentRun = run;
-  if (calibration === null || cachedSnapshot.distanceMm === null || currentRun === null) {
+  if (calibration === null || cachedSnapshot.distanceMm === null) {
     return;
   }
   if (measurement.inkBounds === null) {
@@ -1599,6 +1627,7 @@ async function acceptMeasurement(measurement: LandoltMeasurement): Promise<void>
         practice: trial.shown.practice,
       },
       eye: currentRun.eye,
+      crowding: landoltCrowdingOf(currentRun),
       distanceMm: cachedSnapshot.distanceMm,
       cssPxPerMm: calibration.cssPxPerMm,
       devicePixelRatio: calibration.devicePixelRatio,
@@ -1706,7 +1735,10 @@ async function beginTrials(): Promise<void> {
   const currentRun = run;
   if (currentRun === null || plan === null) {
     fail(
-      msgScreenCannotShow(cachedSnapshot.distanceMm ?? DEFAULT_TEST_DISTANCE_MM),
+      msgCScreenCannotShow(
+        cachedSnapshot.distanceMm ?? DEFAULT_TEST_DISTANCE_MM,
+        cannotShowCrowding(),
+      ),
       "begin_plan_missing",
     );
     return;
@@ -1884,6 +1916,7 @@ export async function start(
   viewportHeightCssPx: number,
   eye: LandoltEye,
   correction: RunContext["correction"],
+  crowding: LandoltCrowding,
 ): Promise<void> {
   if (startInFlight) {
     return;
@@ -1949,20 +1982,21 @@ export async function start(
         cssPxPerMm: nextCalibration.cssPxPerMm,
         viewportWidthCssPx,
         viewportHeightCssPx,
-        format: "single",
+        format: landoltTestFormat(crowding),
+        finestStepIndex: C_FINEST_STEP_INDEX,
       });
     } catch (error) {
-      fail(msgScreenCannotShow(distanceMm), "start_levels_failed", error);
+      fail(msgCScreenCannotShow(distanceMm, crowding), "start_levels_failed", error);
       return;
     }
     if (levels.stepIndices.length === 0) {
-      fail(msgScreenCannotShow(distanceMm), "start_no_drawable_levels");
+      fail(msgCScreenCannotShow(distanceMm, crowding), "start_no_drawable_levels");
       return;
     }
 
     const nextPlan = startLandoltPlan(levels.stepIndices, Math.random);
     if (nextPlan === null) {
-      fail(msgScreenCannotShow(distanceMm), "start_module_cannot_start");
+      fail(msgCScreenCannotShow(distanceMm, crowding), "start_module_cannot_start");
       return;
     }
     const nextRun: LandoltRunContext = {
@@ -1973,6 +2007,7 @@ export async function start(
       voidedTrialIndices: [],
       testMode: "landolt",
       eye,
+      crowding,
     };
     run = nextRun;
     plan = nextPlan;
@@ -1982,6 +2017,7 @@ export async function start(
       phase: "creating",
       eye,
       correction,
+      crowding,
       distanceMm,
       sessionId: null,
       remoteUrl: null,

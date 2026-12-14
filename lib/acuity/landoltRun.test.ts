@@ -205,7 +205,7 @@ describe("landoltResultLine", () => {
   it("words every result kind", () => {
     expect(landoltResultLine({ kind: "measured", stepIndex: 2 })).toBe("Approximately 6/9");
     expect(landoltResultLine({ kind: "measured", stepIndex: 0 })).toBe("Approximately 6/6");
-    expect(landoltResultLine({ kind: "test-floor", stepIndex: -1 })).toBe("6/5 or better");
+    expect(landoltResultLine({ kind: "test-floor", stepIndex: -3 })).toBe("6/3 or better");
     expect(landoltResultLine({ kind: "screen-limited", stepIndex: 1 })).toBe(
       "6/7.5 or better. This screen can’t show smaller sizes reliably.",
     );

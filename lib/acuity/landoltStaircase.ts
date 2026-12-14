@@ -4,7 +4,8 @@
  * injected random source, and the same outcomes always give the same state.
  *
  * Rules agreed with John, 27 to 29 Oct:
- * - Sizes are step indices, logMAR x 10, from -1 (6/5) to 10 (6/60).
+ * - Sizes are step indices, logMAR x 10, from -3 (6/3) to 10 (6/60).
+ *   (Extended from -1 to -3 on 11 Dec 2026; the letter test keeps -1.)
  * - Within a size, at most 5 scored Cs. 4 correct passes the size; the 2nd
  *   wrong answer fails it. "Not sure" counts as wrong and is also counted on
  *   its own. A void C is kept in the record but never scored.
@@ -18,7 +19,7 @@
  * - Finer: a fail switches to confirming and retests the last size passed.
  * - Confirming: a pass at a size with one pass retests it; a fail moves one
  *   step coarser; a fail at the coarsest step ends the test as inconsistent.
- * - Any size reaching 2 passes ends the test: step -1 is test-floor, the
+ * - Any size reaching 2 passes ends the test: step -3 is test-floor, the
  *   finest available step is screen-limited, otherwise measured there.
  * - At most 50 scored Cs. The C is applied first; if it ended the test that
  *   result stands, otherwise reaching 50 ends the test as inconsistent.
@@ -51,8 +52,8 @@ export const C_JUMP_STEPS = 3;
 /** Scored Cs allowed in the whole test. Voids do not count toward this. */
 export const C_MAX_SCORED = 50;
 
-/** Finest step the test can ever offer: logMAR -0.1 (6/5). */
-export const C_FINEST_STEP_INDEX = -1;
+/** Finest step the test can ever offer: logMAR -0.3 (6/3). */
+export const C_FINEST_STEP_INDEX = -3;
 
 /** Coarsest step the test can ever offer: logMAR 1.0 (6/60). */
 export const C_COARSEST_STEP_INDEX = 10;
@@ -73,7 +74,7 @@ export type CAttempt = {
 
 export type CResult =
   | { kind: "measured"; stepIndex: number }
-  | { kind: "test-floor"; stepIndex: -1 }
+  | { kind: "test-floor"; stepIndex: -3 }
   | { kind: "screen-limited"; stepIndex: number }
   | { kind: "not-measurable"; coarsestStepIndex: number }
   | { kind: "inconsistent" };

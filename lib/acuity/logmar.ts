@@ -19,20 +19,22 @@ export const ARCMIN_TAN = 0.00029089;
 /**
  * Conventional Snellen denominators at 6 m for each 0.1 logMAR step from
  * −0.3 to 1.0 (ETDRS-style labels; 0.1 → 7.5 not the raw 7.553… round).
+ * From −0.1 to 1.0 they match the customer labels in resultLabel.ts
+ * (−0.1 → 5, 0.2 → 9, 0.5 → 18, 0.8 → 36); −0.3 and −0.2 match landoltLabel.ts.
  */
 const CONVENTIONAL_SNELLEN_DENOMINATOR_AT_6M: Readonly<Record<string, string>> = {
   "-0.3": "3",
   "-0.2": "3.8",
-  "-0.1": "4.8",
+  "-0.1": "5",
   "0": "6",
   "0.1": "7.5",
-  "0.2": "9.5",
+  "0.2": "9",
   "0.3": "12",
   "0.4": "15",
-  "0.5": "19",
+  "0.5": "18",
   "0.6": "24",
   "0.7": "30",
-  "0.8": "38",
+  "0.8": "36",
   "0.9": "48",
   "1": "60",
 };

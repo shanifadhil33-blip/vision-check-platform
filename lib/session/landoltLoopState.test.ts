@@ -290,7 +290,7 @@ describe("Landolt C loop-state parser rejects mixed families", () => {
 describe("parseCResult", () => {
   it("accepts every C result kind and refuses out-of-range steps", () => {
     expect(parseCResult({ kind: "measured", stepIndex: 2 })).toEqual({ kind: "measured", stepIndex: 2 });
-    expect(parseCResult({ kind: "test-floor", stepIndex: -1 })).toEqual({ kind: "test-floor", stepIndex: -1 });
+    expect(parseCResult({ kind: "test-floor", stepIndex: -3 })).toEqual({ kind: "test-floor", stepIndex: -3 });
     expect(parseCResult({ kind: "screen-limited", stepIndex: 1 })).toEqual({
       kind: "screen-limited",
       stepIndex: 1,

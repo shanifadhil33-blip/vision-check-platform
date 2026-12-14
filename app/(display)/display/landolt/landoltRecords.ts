@@ -8,13 +8,34 @@ import { mmToCssPx } from "@/lib/calibration";
 import { letterHeightMmForLogMar, strokeWidthMmForLogMar } from "@/lib/acuity/logmar";
 import type { CAttempt, CResult, LandoltDirection } from "@/lib/acuity/landoltStaircase";
 import { distanceAndRangeFields, type DistanceAndRangeFields } from "@/lib/acuity/qualityRecord";
-import { customerLabelForStep } from "@/lib/acuity/resultLabel";
-import type { LandoltEye } from "@/lib/acuity/landoltWording";
+import { landoltLabelForStep } from "@/lib/acuity/landoltLabel";
+import {
+  LANDOLT_CROWDING_BAR_LENGTH_UNITS,
+  LANDOLT_CROWDING_BAR_THICKNESS_UNITS,
+  LANDOLT_CROWDING_GAP_UNITS,
+  landoltCrowdedBars,
+} from "@/lib/acuity/landoltShape";
+import type { LandoltCrowding, LandoltEye } from "@/lib/acuity/landoltWording";
 import type { PresentationPayload } from "@/lib/db/payloads";
 import type { Json } from "@/lib/db/types";
-import type { LandoltRunContext } from "@/lib/session/loopState";
+import { landoltCrowdingOf, type LandoltRunContext } from "@/lib/session/loopState";
 
-export const LANDOLT_CLIENT_BUILD = "m7-landolt-1";
+export const LANDOLT_CLIENT_BUILD = "m10-landolt-crowding-1";
+
+/**
+ * crowding_spec of every crowded C presentation, read from the shared
+ * geometry constants so the record always says what was drawn.
+ * Bar sizes and the gap are in strokes (1 stroke = 1/5 of the C).
+ */
+export function landoltCrowdingSpec(): { [key: string]: Json } {
+  return {
+    type: "landolt_bars",
+    bar_count: landoltCrowdedBars().length,
+    gap_strokes: LANDOLT_CROWDING_GAP_UNITS,
+    bar_thickness_strokes: LANDOLT_CROWDING_BAR_THICKNESS_UNITS,
+    bar_length_strokes: LANDOLT_CROWDING_BAR_LENGTH_UNITS,
+  };
+}
 
 /** Closes a session left open by a reload of the C page. */
 export const RELOAD_CLOSE_REASON = "landolt_reload";
@@ -27,9 +48,41 @@ export type ShownC = {
   readonly practice: boolean;
 };
 
+/**
+ * What the canvas reports it drew. Compared with the planned C and the run's
+ * C type before anything is saved.
+ */
+export type DrawnC = {
+  readonly drawnDirection: LandoltDirection;
+  readonly drawnStepIndex: number;
+  readonly drawnCrowded: boolean;
+};
+
+/**
+ * True only when the canvas drew the planned direction and size, with bars
+ * exactly when the run is crowded. Anything else is a C that must not be saved.
+ */
+export function drawnCMatchesPlan(
+  drawn: DrawnC,
+  shown: Pick<ShownC, "direction" | "stepIndex">,
+  crowding: LandoltCrowding,
+): boolean {
+  return (
+    drawn.drawnDirection === shown.direction &&
+    drawn.drawnStepIndex === shown.stepIndex &&
+    drawn.drawnCrowded === (crowding === "crowded")
+  );
+}
+
+/**
+ * actualLetterHeightDevicePx is the C alone: the canvas measures the C before
+ * it draws any bar. crowding is required, so every caller states the C type;
+ * isolated sends no crowding_spec key, exactly as before the C type existed.
+ */
 export function landoltPresentationPayload(input: {
   shown: ShownC;
   eye: LandoltEye;
+  crowding: LandoltCrowding;
   distanceMm: number;
   cssPxPerMm: number;
   devicePixelRatio: number;
@@ -41,7 +94,7 @@ export function landoltPresentationPayload(input: {
   const letterHeightMm = letterHeightMmForLogMar(logMar, input.distanceMm);
   const strokeWidthMm = strokeWidthMmForLogMar(logMar, input.distanceMm);
   const letterHeightCssPx = mmToCssPx(letterHeightMm, input.cssPxPerMm);
-  return {
+  const payload: PresentationPayload = {
     trial_index: input.shown.trialIndex,
     eye: input.eye,
     logmar_step_index: input.shown.stepIndex,
@@ -59,6 +112,10 @@ export function landoltPresentationPayload(input: {
     landolt_direction: input.shown.direction,
     is_practice: input.shown.practice,
   };
+  if (input.crowding === "crowded") {
+    payload.crowding_spec = landoltCrowdingSpec();
+  }
+  return payload;
 }
 
 export function landoltTestStartedPayload(input: {
@@ -69,6 +126,7 @@ export function landoltTestStartedPayload(input: {
     test_mode: "landolt",
     eye: input.run.eye,
     correction: input.run.correction,
+    crowding: landoltCrowdingOf(input.run),
     distance_mm: input.distanceMm,
     step_indices: [...input.run.stepIndices],
     finest_limited_by: input.run.finestLimitedBy,
@@ -128,7 +186,7 @@ export function landoltTestQualityPayload(input: {
     input.result.kind === "screen-limited"
   ) {
     payload.final_logmar_step_index = input.result.stepIndex;
-    payload.final_snellen_label = customerLabelForStep(input.result.stepIndex);
+    payload.final_snellen_label = landoltLabelForStep(input.result.stepIndex);
   }
   return payload;
 }

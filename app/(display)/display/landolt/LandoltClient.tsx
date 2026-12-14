@@ -35,10 +35,13 @@ import {
 } from "@/lib/acuity/landoltRun";
 import {
   CHECKING_CALIBRATION,
+  CROWDING_LABELS,
+  CROWDING_QUESTION,
   EYE_LABELS,
   EYE_QUESTION,
   INTERRUPTED_HEADING,
   INTERRUPTED_TEXT,
+  LANDOLT_CROWDINGS,
   LANDOLT_EYES,
   LANDOLT_PAGE_TITLE,
   LANDOLT_STAFF_LINE,
@@ -51,6 +54,7 @@ import {
   SIZE_TABLE_HEADINGS,
   START_ANOTHER_TEST,
   WAITING_FOR_PHONE,
+  type LandoltCrowding,
   type LandoltEye,
 } from "@/lib/acuity/landoltWording";
 import type { RunContext } from "@/lib/session/loopState";
@@ -156,6 +160,7 @@ export default function LandoltClient() {
   const [distanceConfirmed, setDistanceConfirmed] = useState(false);
   const [eye, setEye] = useState<LandoltEye | null>(null);
   const [correction, setCorrection] = useState<RunContext["correction"] | null>(null);
+  const [crowding, setCrowding] = useState<LandoltCrowding | null>(null);
   const [startHint, setStartHint] = useState<LandoltStartHint>(null);
   const [startPressCount, setStartPressCount] = useState(0);
   const [codeAgainSessionId, setCodeAgainSessionId] = useState<string | null>(null);
@@ -186,6 +191,7 @@ export default function LandoltClient() {
   const goBackToStart = useCallback((): void => {
     setEye(null);
     setCorrection(null);
+    setCrowding(null);
     setStartHint(null);
     void backToStart();
   }, []);
@@ -296,9 +302,15 @@ export default function LandoltClient() {
 
   function pressStart(): void {
     setStartPressCount((count) => count + 1);
-    const hint = landoltStartHint({ eye, correction, distanceConfirmed });
+    const hint = landoltStartHint({ eye, correction, crowding, distanceConfirmed });
     setStartHint(hint);
-    if (hint !== null || eye === null || correction === null || calibration === null) {
+    if (
+      hint !== null ||
+      eye === null ||
+      correction === null ||
+      crowding === null ||
+      calibration === null
+    ) {
       return;
     }
     void start(
@@ -308,6 +320,7 @@ export default function LandoltClient() {
       window.innerHeight,
       eye,
       correction,
+      crowding,
     );
   }
 
@@ -443,6 +456,7 @@ export default function LandoltClient() {
             distanceMm={distance}
             cssPxPerMm={cssPxPerMm}
             devicePixelRatio={devicePixelRatio}
+            crowded={snap.crowding === "crowded"}
             onMeasured={handleCanvasMeasured}
           />
         </div>
@@ -486,6 +500,20 @@ export default function LandoltClient() {
             onChoose={(choice) => {
               setCorrection(choice);
               if (startHint === "wearing") {
+                setStartHint(null);
+              }
+            }}
+          />
+          <ChoiceGroup
+            id="crowding-question"
+            question={CROWDING_QUESTION}
+            name="crowding"
+            choices={LANDOLT_CROWDINGS}
+            labels={CROWDING_LABELS}
+            value={crowding}
+            onChoose={(choice) => {
+              setCrowding(choice);
+              if (startHint === "crowding") {
                 setStartHint(null);
               }
             }}
@@ -640,6 +668,7 @@ export default function LandoltClient() {
               {landoltDetailLines({
                 eye: snap.eye,
                 correction: snap.correction,
+                ...(snap.crowding === null ? {} : { crowding: snap.crowding }),
                 distanceMm: snap.distanceMm,
                 scoredCount: snap.scoredCount,
                 notSureCount: snap.notSureCount,

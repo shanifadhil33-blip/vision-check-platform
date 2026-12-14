@@ -18,6 +18,7 @@ import {
 const FULL = [-1, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10];
 const ONE_TO_TEN = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10];
 const MINUS_ONE_TO_SEVEN = [-1, 0, 1, 2, 3, 4, 5, 6, 7];
+const MINUS_THREE_TO_TEN = [-3, -2, ...FULL];
 
 const C: CTrialOutcome = "correct";
 const W: CTrialOutcome = "incorrect";
@@ -91,7 +92,7 @@ describe("startCStaircase", () => {
     expect(start([-1, 0, 1]).currentStepIndex).toBe(1);
   });
 
-  it.each([[[]], [[3, 5]], [[4, 3]], [[-2, -1, 0]], [[10, 11]]])(
+  it.each([[[]], [[3, 5]], [[4, 3]], [[-4, -3, -2]], [[10, 11]]])(
     "cannot start with %j (test 17)",
     (stepIndices) => {
       expect(startCStaircase(stepIndices)).toEqual({ status: "cannot-start" });
@@ -131,10 +132,10 @@ describe("recordCTrial: whole runs", () => {
     expect(steps(state)).toEqual([3, 6, 9, 10, 9, 10]);
   });
 
-  it("two passes at -1 is test-floor (test 5)", () => {
-    const state = finished(run(FULL, [P, P, P, P, P, P]));
-    expect(state.result).toEqual({ kind: "test-floor", stepIndex: -1 });
-    expect(steps(state)).toEqual([3, 2, 1, 0, -1, -1]);
+  it("two passes at -3 is test-floor (test 5)", () => {
+    const state = finished(run(MINUS_THREE_TO_TEN, [P, P, P, P, P, P, P, P]));
+    expect(state.result).toEqual({ kind: "test-floor", stepIndex: -3 });
+    expect(steps(state)).toEqual([3, 2, 1, 0, -1, -2, -3, -3]);
   });
 
   it("one pass at -1 then a fail there measures 6/6 (test 6)", () => {

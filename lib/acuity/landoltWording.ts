@@ -4,6 +4,7 @@
  * is never redefined here.
  */
 
+import { msgScreenCannotShow } from "./distanceSetup";
 import type { LandoltDirection } from "./landoltStaircase";
 
 export type LandoltEye = "right" | "left" | "both";
@@ -30,10 +31,37 @@ export function eyeCoverInstruction(eye: LandoltEye): string {
 }
 
 export const MSG_CHOOSE_EYE = "Choose which eye you’re testing, then press Start.";
+
+/** Isolated: the C alone. Crowded: the C inside four bars (landoltShape.ts). */
+export type LandoltCrowding = "isolated" | "crowded";
+
+export const LANDOLT_CROWDINGS: readonly LandoltCrowding[] = ["isolated", "crowded"];
+export const CROWDING_QUESTION = "C type";
+export const CROWDING_LABELS: Readonly<Record<LandoltCrowding, string>> = {
+  isolated: "Isolated C",
+  crowded: "Crowded C (with bars)",
+};
+export const MSG_CHOOSE_CROWDING = "Choose isolated or crowded C.";
+/** Value shown after "C type: " on the staff result screen. */
+export const CROWDING_RESULT_LABELS: Readonly<Record<LandoltCrowding, string>> = {
+  isolated: "Isolated",
+  crowded: "Crowded",
+};
 export const PRACTICE_LABEL = "Practice";
 
+const CROWDED_NEEDS_MORE_ROOM = " Or choose Isolated C, which needs less room.";
+
+/**
+ * Nothing fits, so the C test cannot start or go on. Isolated: the shared
+ * message unchanged. Crowded: the same message, then the smaller option.
+ */
+export function msgCScreenCannotShow(distanceMm: number, crowding: LandoltCrowding): string {
+  const base = msgScreenCannotShow(distanceMm);
+  return crowding === "crowded" ? `${base}${CROWDED_NEEDS_MORE_ROOM}` : base;
+}
+
 export const RESULT_HEADING = "Result";
-export const RESULT_TEST_FLOOR = "6/5 or better";
+export const RESULT_TEST_FLOOR = "6/3 or better";
 export const RESULT_BELOW_RANGE = "Below the test’s measurable range";
 export const RESULT_INCONSISTENT = "Inconsistent result";
 
@@ -67,6 +95,8 @@ export const PHONE_C_LOOK_AT_SCREEN =
   "Look at the large screen and use your phone to choose which way the gap in the C faces.";
 export const PHONE_C_PROMPT = "Which way is the gap?";
 export const PHONE_C_PRACTICE_PROMPT = "Practice: which way is the gap?";
+/** Crowded runs only: under the phone prompt, so a corner between bars is not taken for the gap. */
+export const PHONE_C_IGNORE_BARS = "Ignore the bars around the C.";
 export const PHONE_C_WAITING_FIRST = "Connected. Waiting for the first C…";
 export const PHONE_C_WAITING_NEXT = "Waiting for the next C…";
 export const PHONE_NOT_SURE = "Not sure";

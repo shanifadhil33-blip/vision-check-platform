@@ -104,3 +104,32 @@ Never run `20261101120000_vcp_landolt.rollback.sql` unless told. It is emergency
 Never run `supabase/migrations/20261107120000_vcp_distance_readings.sql` (git record only).
 
 Never run `20261107120000_vcp_distance_readings.rollback.sql` unless told. It is emergency only: it drops `public.vcp_record_distance_readings(uuid, jsonb)`, drops the column `vcp.distance_events.captured_at` and deletes the tracking row. If any saved reading has `captured_at` set it raises and changes nothing.
+
+## Run order — 20261205120000_vcp_validity_record
+
+1. Paste `20261205120000_vcp_validity_record.preflight.sql`. Read the verdict. Continue only if it is `SAFE TO APPLY` (latest registered version `20261107120000_vcp_distance_readings`, both live function bodies match their expected hashes).
+2. Paste `20261205120000_vcp_validity_record.apply.sql`.
+3. Paste `20261205120000_vcp_validity_record.verify.sql` straight away, before any test runs. Read the verdict. Continue only if it is `MIGRATION VERIFIED`. Its two row counts must equal the preflight counts.
+4. Paste `20261205120000_vcp_validity_record.smoketest.sql`. The expected result is an error whose message starts with `SMOKE TEST PASSED`. The raise rolls back every row it wrote; nothing is kept.
+5. Paste `fingerprint-rpc.sql`. Confirm the RPC baseline is unchanged (only function bodies change).
+6. Paste `fingerprint.sql`. Record the table baseline (expected to change: eight new columns and seven new checks).
+7. Commit the migration files and the baseline entry on their own, with no app code.
+
+Never run `supabase/migrations/20261205120000_vcp_validity_record.sql` (git record only).
+
+Never run `20261205120000_vcp_validity_record.rollback.sql` unless told. It is emergency only: it restores the previous bodies of `vcp_upsert_test_quality` and `vcp_attach_calibration`, drops the eight new columns with their checks and deletes the tracking row. If any row holds a value in one of the eight columns it raises and changes nothing.
+
+## Run order — 20261221120000_vcp_results_export
+
+1. Paste `20261221120000_vcp_results_export.preflight.sql`. Read the verdict. Continue only if it is `SAFE TO APPLY` (latest registered version `20261205120000_vcp_validity_record`, the 8 tables and 14 functions present, the new table and three new functions absent, server version at least 110000).
+2. Paste `20261221120000_vcp_results_export.apply.sql`.
+3. Paste `20261221120000_vcp_results_export.verify.sql`. Read the verdict. Continue only if it is `MIGRATION VERIFIED`. Run it before step 7: it expects `vcp.staff_access` to hold zero rows.
+4. Paste `20261221120000_vcp_results_export.smoketest.sql`. The expected result is an error whose message starts with `SMOKETEST PASS`. The raise rolls back every row it wrote, including its test staff code hash; nothing is kept.
+5. Paste `fingerprint-rpc.sql`. Record the RPC baseline (expected to change: new functions `vcp_export_tests`, `vcp_export_answers` and `vcp.staff_code_ok`).
+6. Paste `fingerprint.sql`. Record the table baseline (expected to change: new table `vcp.staff_access`).
+7. Open `20261221120000_vcp_results_export.set_staff_code.sql` in the SQL editor. Replace the placeholder on the `decode` line with the 64 hex characters of the sha256 of the normalised staff code, in the editor only, never in the file. Paste and run. Expected: `row_count` 1 and a fresh `updated_at`. Until this step runs, every export call is refused.
+8. Commit the migration files and the baseline entry on their own, with no app code.
+
+Never run `supabase/migrations/20261221120000_vcp_results_export.sql` (git record only).
+
+Never run `20261221120000_vcp_results_export.rollback.sql` unless told. It is emergency only: it drops `vcp_export_answers`, `vcp_export_tests`, `vcp.staff_code_ok` and the table `vcp.staff_access` with the stored hash, and deletes the tracking row. No test data is touched. The staff code must be set again after any later re-apply.

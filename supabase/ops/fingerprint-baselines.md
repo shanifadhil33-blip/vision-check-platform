@@ -89,8 +89,16 @@ Each entry records the output of `supabase/ops/fingerprint.sql` after a verified
 - RPC surface fingerprint (fingerprint-rpc.sql): 48832bbd6960a336e7f3873d510a25bd (unchanged; two function bodies changed, and this script records names, arguments, grants and settings, not bodies; the bodies were checked by hash in the verify file)
 - Table fingerprint (fingerprint.sql): 8e4c0967fdaea59fb67915a000a00548 (was 61dd02e3b843a62789dd019865d2262f; changed by eight new columns and seven new checks)
 
+## 20261221120000_vcp_results_export
+
+- Version: 20261221120000_vcp_results_export
+- Applied: 22 December 2026, about 09:46 (Dubai)
+- Preflight: SAFE TO APPLY. Verify: MIGRATION VERIFIED, 27 of 27. Smoke test: SMOKETEST PASS, 8 of 8 (tests_rows=59, answers_rows=1207; everything rolled back by the final raise)
+- RPC surface fingerprint (fingerprint-rpc.sql): e95cf041428abc79d2c565fb4baac710 (was 48832bbd6960a336e7f3873d510a25bd; changed because vcp.staff_code_ok was added with EXECUTE for postgres only, and vcp_export_tests and vcp_export_answers were added; the 16 public vcp_ functions are EXECUTE for anon and postgres only)
+- Table fingerprint (fingerprint.sql): cb96b688c1e211be25e75ddd02def8ad (was 8e4c0967fdaea59fb67915a000a00548; changed by the new table vcp.staff_access, 9 tables in total)
+
 ## Parked
 
 - `vcp.calibrations.session_id` is a foreign key with no index. The only FK without one. Negligible at Phase A row counts.
 - `vcp.presentations.logmar` reports nullable. It is derived from a NOT NULL column so it cannot be null in practice.
-- `service_role` holds EXECUTE on all ten public RPCs, inherited from `pg_default_acl`. The migration revoked from `public`, `anon` and `authenticated` but not `service_role`. Not an escalation, that key already owns the database and has no USAGE on `vcp`. Revoke it in a later migration.
+- `service_role` holds no EXECUTE on any public vcp_ RPC: 20260922120000_vcp_privileges_tidy revoked it from the ten original RPCs (tidy:26-54) and cleared the postgres default privileges for functions in public (tidy:75-76); every RPC added since revokes it in its own grant block.

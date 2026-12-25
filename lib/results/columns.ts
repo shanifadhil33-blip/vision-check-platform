@@ -223,6 +223,17 @@ function joinedList(value: unknown): CsvCell {
   return value.filter((item): item is string => typeof item === "string").join("; ");
 }
 
+/** The start of the App version saved by every quick check, whatever its number. */
+const QUICK_CHECK_BUILD_PREFIX = "m11-landolt-quick";
+
+/** Quick checks and staff C tests are both stored as "crowded C"; the App version tells them apart. */
+function testTypeCell(row: ExportObject): CsvCell {
+  const build = row.client_build;
+  return typeof build === "string" && build.startsWith(QUICK_CHECK_BUILD_PREFIX)
+    ? "Quick Vision Check (crowded C)"
+    : text(row.test_type);
+}
+
 function testRef(row: ExportObject): CsvCell {
   return prefixed("VC-", row.test_ref);
 }
@@ -271,7 +282,7 @@ export const TEST_COLUMNS: readonly Column[] = [
     display: (r) => ukDate(r.session_created_at),
   },
   { header: "Time (UK)", value: (r) => ukTime(r.session_created_at) },
-  { header: "Test type", value: (r) => text(r.test_type) },
+  { header: "Test type", value: testTypeCell },
   { header: "Eye", value: (r) => eyeLabel(r.eye) },
   { header: "Correction", value: (r) => correctionLabel(r.correction) },
   {
@@ -308,8 +319,6 @@ export const TEST_COLUMNS: readonly Column[] = [
     header: "Calibration method",
     value: (r) => calibrationMethodLabel(calibration(r).calibration_method),
   },
-  { header: "Calibrated date", value: (r) => ukIsoDate(calibration(r).calibrated_at) },
-  { header: "Calibrated time (UK)", value: (r) => ukTime(calibration(r).calibrated_at) },
   { header: "Pixels per mm", value: (r) => num(calibration(r).css_px_per_mm) },
   { header: "Card width px", value: (r) => num(calibration(r).card_width_css_px) },
   { header: "Device pixel ratio", value: (r) => num(calibration(r).device_pixel_ratio) },

@@ -318,7 +318,7 @@ describe("label mappings", () => {
 });
 
 describe("TEST_COLUMNS", () => {
-  it("has the 44 headers in the agreed order", () => {
+  it("has the 42 headers in the agreed order", () => {
     expect(headersOf(TEST_COLUMNS)).toEqual([
       "Test ref",
       "Date",
@@ -350,8 +350,6 @@ describe("TEST_COLUMNS", () => {
       "Finest limited by",
       "Largest limited by",
       "Calibration method",
-      "Calibrated date",
-      "Calibrated time (UK)",
       "Pixels per mm",
       "Card width px",
       "Device pixel ratio",
@@ -365,6 +363,11 @@ describe("TEST_COLUMNS", () => {
       "Browser",
       "App version",
     ]);
+  });
+
+  it("has no Calibrated date or time: calibrated_at is when the test attached the calibration", () => {
+    expect(headersOf(TEST_COLUMNS).filter((header) => /calibrated/i.test(header))).toEqual([]);
+    expect(headersOf(TEST_COLUMNS)).toContain("Calibration method");
   });
 
   it("maps a full tests object cell by cell", () => {
@@ -399,8 +402,6 @@ describe("TEST_COLUMNS", () => {
       "requested-bound",
       "viewport-size",
       "Bank card",
-      "2026-07-01",
-      "13:00",
       3.7795,
       323.5,
       1.25,
@@ -423,12 +424,12 @@ describe("TEST_COLUMNS", () => {
       headersOf(TEST_COLUMNS).indexOf("Calibration method"),
       headersOf(TEST_COLUMNS).indexOf("Browser") + 1,
     );
-    expect(calibrationHeaders).toHaveLength(14);
+    expect(calibrationHeaders).toHaveLength(12);
     for (const header of calibrationHeaders) {
       expect(cellOf(TEST_COLUMNS, NULL_CALIBRATION_TEST, header)).toBeNull();
     }
     const csvLine = toCsv(headersOf(TEST_COLUMNS), [row]).split("\r\n")[1];
-    expect(csvLine).toContain(`viewport-size${",".repeat(15)}m10-landolt-crowding-1`);
+    expect(csvLine).toContain(`viewport-size${",".repeat(13)}m10-landolt-crowding-1`);
   });
 
   it("treats a missing or null calibration object like an all-null one", () => {
@@ -540,7 +541,7 @@ describe("keys read from the export SQL", () => {
     expect([...topRead].filter((key) => !topKeys.includes(key))).toEqual([]);
     expect([...calibrationRead].filter((key) => !calibrationKeys.includes(key))).toEqual([]);
     expect(topRead.size).toBe(29);
-    expect(calibrationRead.size).toBe(13);
+    expect(calibrationRead.size).toBe(12);
   });
 
   it("every key the answers columns read exists in vcp_export_answers", () => {
@@ -692,12 +693,11 @@ describe("Excel-safe values", () => {
     expect(column && displayCell(column, row)).toBe("16/12/2026");
   });
 
-  it("uses the UK day in all three date columns when summer time crosses midnight", () => {
+  it("uses the UK day in both date columns when summer time crosses midnight", () => {
     const at = "2026-07-01T23:30:00Z";
-    const test = { session_created_at: at, calibration: { calibrated_at: at } };
+    const test = { session_created_at: at };
     expect(cellOf(TEST_COLUMNS, test, "Date")).toBe("2026-07-02");
     expect(cellOf(TEST_COLUMNS, test, "Time (UK)")).toBe("00:30");
-    expect(cellOf(TEST_COLUMNS, test, "Calibrated date")).toBe("2026-07-02");
     expect(cellOf(ANSWER_COLUMNS, { responded_at: at }, "Answered date")).toBe("2026-07-02");
   });
 
@@ -790,5 +790,24 @@ describe("newestFirst", () => {
 describe("pickColumns", () => {
   it("throws on a header that does not exist", () => {
     expect(() => pickColumns(TEST_COLUMNS, ["Nope"])).toThrow("No column named Nope");
+  });
+});
+
+describe("Test type of a quick check", () => {
+  const row = (client_build: unknown) => ({ test_type: "crowded C", client_build });
+  const testType = pickColumns(TEST_COLUMNS, ["Test type"])[0]!;
+
+  it.each(["m11-landolt-quick-1", "m11-landolt-quick-2"])("%s is named, in the CSV and the table", (build) => {
+    expect(testType.value(row(build))).toBe("Quick Vision Check (crowded C)");
+    expect(displayCell(testType, row(build))).toBe("Quick Vision Check (crowded C)");
+  });
+
+  it.each(["m10-landolt-crowding-1", "x-m11-landolt-quick-1", null, undefined])("%s keeps its stored type", (build) => {
+    expect(testType.value(row(build))).toBe("crowded C");
+  });
+
+  it("the answers file has no App version, so it keeps the stored type", () => {
+    const answerType = pickColumns(ANSWER_COLUMNS, ["Test type"])[0]!;
+    expect(answerType.value({ test_type: "crowded C" })).toBe("crowded C");
   });
 });

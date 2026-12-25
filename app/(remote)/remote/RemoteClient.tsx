@@ -13,6 +13,10 @@ import {
   DIRECTION_BUTTON_LABELS,
   PHONE_C_IGNORE_BARS,
   PHONE_NOT_SURE,
+  PRACTICE_LABEL,
+  QUICK_DO_NOT_GUESS,
+  QUICK_GAP_INSTRUCTION,
+  QUICK_GAP_QUESTION,
 } from "@/lib/acuity/landoltWording";
 import type { LandoltDirection } from "@/lib/acuity/landoltStaircase";
 import {
@@ -285,7 +289,7 @@ export function RemoteScreen({ sessionId, snap }: { sessionId: string | null; sn
           onClick={() => {
             void bootstrap(sessionId);
           }}
-          className="min-h-14 w-full max-w-sm rounded-lg bg-sky-600 px-6 text-lg font-medium text-white hover:bg-sky-500 active:bg-sky-400"
+          className="min-h-14 w-full max-w-sm rounded-lg bg-sky-700 px-6 text-lg font-medium text-white hover:bg-sky-800 active:bg-sky-900"
         >
           {PHONE_TRY_AGAIN}
         </button>
@@ -314,7 +318,7 @@ export function RemoteScreen({ sessionId, snap }: { sessionId: string | null; sn
             onClick={() => {
               void confirmPosition();
             }}
-            className="min-h-14 w-full rounded-lg bg-sky-600 px-6 text-lg font-medium text-white hover:bg-sky-500 active:bg-sky-400 disabled:cursor-not-allowed disabled:opacity-60"
+            className={`min-h-14 w-full rounded-lg ${snap.journey === "quick" ? "bg-sky-700" : "bg-sky-600"} px-6 text-lg font-medium text-white ${snap.journey === "quick" ? "hover:bg-sky-800 active:bg-sky-900" : "hover:bg-sky-500 active:bg-sky-400"} disabled:cursor-not-allowed disabled:opacity-60`}
           >
             {snap.positionSending ? PHONE_SENDING : PHONE_AT_MARK_BUTTON}
           </button>
@@ -393,7 +397,7 @@ export function RemoteScreen({ sessionId, snap }: { sessionId: string | null; sn
           onClick={() => {
             void retryFailed();
           }}
-          className="min-h-14 w-full max-w-sm rounded-lg bg-amber-600 px-6 text-lg font-medium text-white hover:bg-amber-500 active:bg-amber-400"
+          className={`min-h-14 w-full max-w-sm rounded-lg ${snap.journey === "quick" ? "bg-amber-700" : "bg-amber-600"} px-6 text-lg font-medium text-white ${snap.journey === "quick" ? "hover:bg-amber-800 active:bg-amber-900" : "hover:bg-amber-500 active:bg-amber-400"}`}
         >
           {snap.choiceLocked ? PHONE_SENDING : "Tap to retry"}
         </button>
@@ -467,6 +471,18 @@ function answerScreenLook(snap: RemoteSnapshot, interaction: AnswerInteraction |
   };
 }
 
+/** The customer quick check: the client's instructions, on every C screen. */
+function QuickInstructions({ practice }: { practice: boolean }) {
+  return (
+    <div className="flex flex-col gap-1 text-center text-sm text-neutral-200">
+      {practice && <p className="text-neutral-400">{PRACTICE_LABEL}</p>}
+      <p className="text-base font-bold text-neutral-100">{QUICK_GAP_QUESTION}</p>
+      <p>{QUICK_GAP_INSTRUCTION}</p>
+      <p className="font-bold text-neutral-100">{QUICK_DO_NOT_GUESS}</p>
+    </div>
+  );
+}
+
 function LandoltAnswerScreen({
   snap,
   interaction,
@@ -481,9 +497,17 @@ function LandoltAnswerScreen({
   const notSureSelected = selected !== null && selected.kind === "direction_not_sure";
   return (
     <main className="flex flex-1 flex-col gap-3 px-4 py-6">
-      <p className="text-center text-sm text-neutral-400">{phonePrompt("landolt", snap.practice)}</p>
-      {snap.crowded && (
-        <p className="text-center text-sm text-neutral-200">{PHONE_C_IGNORE_BARS}</p>
+      {snap.journey === "quick" ? (
+        <QuickInstructions practice={snap.practice} />
+      ) : (
+        <>
+          <p className="text-center text-sm text-neutral-400">
+            {phonePrompt("landolt", snap.practice)}
+          </p>
+          {snap.crowded && (
+            <p className="text-center text-sm text-neutral-200">{PHONE_C_IGNORE_BARS}</p>
+          )}
+        </>
       )}
       <p className="min-h-5 text-center text-sm text-neutral-200" aria-live="polite">
         {sending ? "Sending your answer…" : ""}

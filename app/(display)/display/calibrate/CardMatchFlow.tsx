@@ -253,14 +253,14 @@ export function CardMatchFlow({
           <button
             type="button"
             onClick={startFreshRound}
-            className="rounded bg-sky-500 px-4 py-2 font-medium text-neutral-950 hover:bg-sky-400"
+            className="min-h-11 rounded bg-sky-500 px-4 py-2 font-medium text-neutral-950 hover:bg-sky-400"
           >
             Match the card again
           </button>
           <button
             type="button"
             onClick={() => setPhase("ruler")}
-            className="rounded border border-neutral-600 px-4 py-2 text-neutral-200 hover:border-neutral-400"
+            className="min-h-11 rounded border border-neutral-600 px-4 py-2 text-neutral-200 hover:border-neutral-400"
           >
             Use a ruler instead
           </button>
@@ -274,6 +274,7 @@ export function CardMatchFlow({
       <RulerCalibrate
         cssPxPerMmEstimate={rulerEstimateCssPxPerMm}
         deviceContext={deviceContext}
+        outerWidthCssPx={outerWidthCssPx}
         showDiagnostics={showDiagnostics}
         cardMatchAttempts={attempts}
         onSave={onSave}
@@ -287,7 +288,7 @@ export function CardMatchFlow({
       <button
         type="button"
         onClick={handleNoBankCard}
-        className="self-start text-sm text-neutral-400 underline underline-offset-2 hover:text-neutral-200"
+        className="min-h-11 self-start text-left text-sm text-neutral-400 underline underline-offset-2 hover:text-neutral-200"
       >
         No bank card? Use a ruler instead.
       </button>

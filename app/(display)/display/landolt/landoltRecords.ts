@@ -21,6 +21,12 @@ import type { Json } from "@/lib/db/types";
 import { landoltCrowdingOf, type LandoltRunContext } from "@/lib/session/loopState";
 
 export const LANDOLT_CLIENT_BUILD = "m10-landolt-crowding-1";
+export const QUICK_CLIENT_BUILD = "m11-landolt-quick-1";
+
+/** The build saved on the session and in test_started: the quick check has its own. */
+export function landoltClientBuildOf(run: Pick<LandoltRunContext, "journey">): string {
+  return run.journey === "quick" ? QUICK_CLIENT_BUILD : LANDOLT_CLIENT_BUILD;
+}
 
 /**
  * crowding_spec of every crowded C presentation, read from the shared
@@ -131,7 +137,8 @@ export function landoltTestStartedPayload(input: {
     step_indices: [...input.run.stepIndices],
     finest_limited_by: input.run.finestLimitedBy,
     coarsest_limited_by: input.run.coarsestLimitedBy,
-    client_build: LANDOLT_CLIENT_BUILD,
+    client_build: landoltClientBuildOf(input.run),
+    ...(input.run.journey === undefined ? {} : { journey: input.run.journey }),
   };
 }
 

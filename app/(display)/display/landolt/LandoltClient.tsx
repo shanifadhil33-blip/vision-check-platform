@@ -5,6 +5,10 @@ import Link from "next/link";
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { useCalibration } from "@/app/(display)/display/calibrate/useCalibration";
 import { zoomSignal, type ZoomSignalState } from "@/lib/calibration";
+import {
+  CAL_ZOOM_WARNING_BODY,
+  CAL_ZOOM_WARNING_HEADING,
+} from "@/lib/calibration/calibrateWording";
 import { CORRECTION_OPTIONS, WEARING_QUESTION } from "@/lib/acuity";
 import {
   DEFAULT_TEST_DISTANCE_MM,
@@ -37,6 +41,7 @@ import {
   CHECKING_CALIBRATION,
   CROWDING_LABELS,
   CROWDING_QUESTION,
+  DIFFERENT_SCREEN_QUESTION,
   EYE_LABELS,
   EYE_QUESTION,
   INTERRUPTED_HEADING,
@@ -47,8 +52,12 @@ import {
   LANDOLT_STAFF_LINE,
   PAIRING_INSTRUCTION,
   PRACTICE_LABEL,
+  QUICK_DO_NOT_GUESS,
+  QUICK_GAP_INSTRUCTION,
+  QUICK_GAP_QUESTION,
   RESULT_HEADING,
   SETTING_UP,
+  SET_UP_SCREEN_AGAIN_LINK,
   SET_UP_SCREEN_FIRST,
   SET_UP_SCREEN_LINK,
   SIZE_TABLE_HEADINGS,
@@ -57,6 +66,16 @@ import {
   type LandoltCrowding,
   type LandoltEye,
 } from "@/lib/acuity/landoltWording";
+import {
+  QUICK_RESULT_HEADING,
+  QUICK_TEST_AGAIN,
+  quickResultSentence,
+} from "@/lib/acuity/quickResultWording";
+import {
+  DISTANCE_ONLY_NOTICE,
+  PRIVACY_NOTICE,
+  SAFETY_NOTICE,
+} from "@/lib/acuity/resultWording";
 import type { RunContext } from "@/lib/session/loopState";
 import { eyeCoverLineFor } from "./eyeCoverLine";
 import { LandoltCanvas } from "./LandoltCanvas";
@@ -84,6 +103,8 @@ import { isSessionUuid } from "./landoltSessionMemory";
 const CORRECTION_CHOICES = ["none", "contacts", "glasses"] as const satisfies readonly RunContext["correction"][];
 
 const CHECKING_TEXT_DELAY_MS = 300;
+/** A press that takes no longer than this never flashes a new label. */
+const BUSY_LABEL_DELAY_MS = 300;
 const SMALL_ROOM_DISTANCE_MM = 2000;
 
 /* Classes copied from TestClient.tsx so both test pages look the same. */
@@ -91,25 +112,35 @@ const PRIMARY_LARGE_ACTION_CLASS =
   "inline-flex min-h-14 items-center justify-center rounded bg-sky-600 px-6 text-lg font-medium text-white hover:bg-sky-500";
 const PRIMARY_ACTION_CLASS =
   "rounded bg-sky-600 px-4 py-3 text-base font-medium text-white hover:bg-sky-500";
+/* The customer page only: one shade darker, so white text has enough contrast. Staff markup is unchanged. */
+const CUSTOMER_LARGE_ACTION_CLASS =
+  "inline-flex min-h-14 items-center justify-center rounded bg-sky-700 px-6 text-lg font-medium text-white hover:bg-sky-800";
+const CUSTOMER_ACTION_CLASS =
+  "min-h-11 rounded bg-sky-700 px-4 py-3 text-base font-medium text-white hover:bg-sky-800";
+/** Added to a button while its press is being carried out. */
+const BUSY_CLASS = "cursor-wait opacity-60";
 const SECONDARY_ACTION_CLASS =
   "min-h-11 rounded border border-neutral-600 px-4 py-2 text-base font-medium text-neutral-100 hover:border-neutral-400";
 const TEXT_ACTION_CLASS =
   "inline-flex min-h-11 items-center text-sm text-neutral-400 underline underline-offset-2 hover:text-neutral-200";
 
+/** Customer paragraphs, as on the letter test's customer screens. */
+const BODY_CLASS = "text-base leading-relaxed text-neutral-300";
+
 function focusOnMount(element: HTMLElement | null): void {
   element?.focus();
 }
 
-function optionClass(selected: boolean): string {
+function optionClass(selected: boolean, forCustomer: boolean): string {
   const base =
     "w-full cursor-pointer rounded border px-4 py-3 text-left text-base has-[:focus-visible]:outline-2 has-[:focus-visible]:outline-offset-2 has-[:focus-visible]:outline-sky-400";
   if (selected) {
-    return `${base} border-sky-400 bg-sky-600 font-medium text-white`;
+    return `${base} border-sky-400 ${forCustomer ? "bg-sky-700" : "bg-sky-600"} font-medium text-white`;
   }
   return `${base} border-neutral-600 bg-neutral-950 text-neutral-100 hover:border-neutral-400`;
 }
 
-/** One radio group in the start form's style. */
+/** One radio group in the start form's style. For customers the question is the page's h1. */
 function ChoiceGroup<T extends string>({
   id,
   question,
@@ -118,6 +149,7 @@ function ChoiceGroup<T extends string>({
   labels,
   value,
   onChoose,
+  forCustomer = false,
 }: {
   id: string;
   question: string;
@@ -126,15 +158,22 @@ function ChoiceGroup<T extends string>({
   labels: Readonly<Record<T, string>>;
   value: T | null;
   onChoose: (choice: T) => void;
+  forCustomer?: boolean;
 }) {
   return (
     <section className="flex flex-col gap-3">
-      <h2 id={id} className="text-xl font-semibold text-neutral-100">
-        {question}
-      </h2>
+      {forCustomer ? (
+        <h1 id={id} className="text-2xl font-semibold text-neutral-100">
+          {question}
+        </h1>
+      ) : (
+        <h2 id={id} className="text-xl font-semibold text-neutral-100">
+          {question}
+        </h2>
+      )}
       <div role="radiogroup" aria-labelledby={id} className="flex flex-col gap-3">
         {choices.map((choice) => (
-          <label key={choice} className={optionClass(value === choice)}>
+          <label key={choice} className={optionClass(value === choice, forCustomer)}>
             <input
               type="radio"
               name={name}
@@ -153,19 +192,35 @@ function ChoiceGroup<T extends string>({
   );
 }
 
-export default function LandoltClient() {
-  const { ready, calibration, validity } = useCalibration();
+/**
+ * staff: the comparison test, every choice shown. customer: the quick check,
+ * always both eyes and the crowded C, stopping at 6/5, with the client's
+ * instructions and a customer result.
+ */
+export type LandoltAudience = "staff" | "customer";
+
+export default function LandoltClient({ audience = "staff" }: { audience?: LandoltAudience }) {
+  const forCustomer = audience === "customer";
+  const { ready, calibration, validity, deviceContext, outerWidthCssPx } = useCalibration();
   const snap = useSyncExternalStore(subscribe, getSnapshot, getServerSnapshot);
   const [distanceMm, setDistanceMm] = useState(DEFAULT_TEST_DISTANCE_MM);
   const [distanceConfirmed, setDistanceConfirmed] = useState(false);
-  const [eye, setEye] = useState<LandoltEye | null>(null);
+  const [chosenEye, setEye] = useState<LandoltEye | null>(null);
   const [correction, setCorrection] = useState<RunContext["correction"] | null>(null);
-  const [crowding, setCrowding] = useState<LandoltCrowding | null>(null);
+  const [chosenCrowding, setCrowding] = useState<LandoltCrowding | null>(null);
+  const eye = forCustomer ? "both" : chosenEye;
+  const crowding = forCustomer ? "crowded" : chosenCrowding;
   const [startHint, setStartHint] = useState<LandoltStartHint>(null);
   const [startPressCount, setStartPressCount] = useState(0);
   const [codeAgainSessionId, setCodeAgainSessionId] = useState<string | null>(null);
   const [checkingDelayPassed, setCheckingDelayPassed] = useState(false);
   const [leavingInterrupted, setLeavingInterrupted] = useState(false);
+  const [goingBack, setGoingBack] = useState(false);
+  const [goingBackLabel, setGoingBackLabel] = useState(false);
+  const goingBackRef = useRef(false);
+  /** Set by a Start press: the next start message takes the focus, once. */
+  const focusStartMessageRef = useRef(false);
+  const largeActionClass = forCustomer ? CUSTOMER_LARGE_ACTION_CLASS : PRIMARY_LARGE_ACTION_CLASS;
   const pairingInstructionRef = useRef<HTMLParagraphElement>(null);
   const startMessageRef = useRef<HTMLDivElement>(null);
   const mountCloseStarted = useRef(false);
@@ -188,12 +243,26 @@ export default function LandoltClient() {
   // Seeded with the first render's values so mount, and Strict Mode's second mount pass, never scroll.
   const lastStartMessageScrollRef = useRef({ message: startMessage, pressCount: startPressCount });
 
+  /** Waits for the saves of this test. Until then the button is busy and further presses do nothing. */
   const goBackToStart = useCallback((): void => {
+    if (goingBackRef.current) {
+      return;
+    }
+    goingBackRef.current = true;
+    setGoingBack(true);
+    const labelTimer = setTimeout(() => {
+      setGoingBackLabel(true);
+    }, BUSY_LABEL_DELAY_MS);
     setEye(null);
     setCorrection(null);
     setCrowding(null);
     setStartHint(null);
-    void backToStart();
+    void backToStart().finally(() => {
+      clearTimeout(labelTimer);
+      goingBackRef.current = false;
+      setGoingBack(false);
+      setGoingBackLabel(false);
+    });
   }, []);
 
   useEffect(() => {
@@ -242,7 +311,11 @@ export default function LandoltClient() {
       block: "end",
       behavior: reduceMotion ? "auto" : "smooth",
     });
-  }, [startMessage, startPressCount]);
+    if (forCustomer && focusStartMessageRef.current) {
+      focusStartMessageRef.current = false;
+      startMessageRef.current?.focus({ preventScroll: true });
+    }
+  }, [startMessage, startPressCount, forCustomer]);
 
   useEffect(() => {
     const timer = setTimeout(() => {
@@ -302,6 +375,7 @@ export default function LandoltClient() {
 
   function pressStart(): void {
     setStartPressCount((count) => count + 1);
+    focusStartMessageRef.current = true;
     const hint = landoltStartHint({ eye, correction, crowding, distanceConfirmed });
     setStartHint(hint);
     if (
@@ -321,13 +395,20 @@ export default function LandoltClient() {
       eye,
       correction,
       crowding,
+      forCustomer ? "quick" : null,
     );
   }
 
   if (snap.phase === "interrupted") {
     return (
       <main className="mx-auto flex w-full max-w-xl flex-1 flex-col items-center justify-center gap-6 px-6 py-10 text-center">
-        <h1 className="text-3xl font-semibold text-neutral-100">{INTERRUPTED_HEADING}</h1>
+        <h1
+          ref={forCustomer ? focusOnMount : undefined}
+          tabIndex={forCustomer ? -1 : undefined}
+          className={`text-3xl font-semibold text-neutral-100${forCustomer ? " outline-none" : ""}`}
+        >
+          {INTERRUPTED_HEADING}
+        </h1>
         <p className="text-xl leading-relaxed text-neutral-300">{INTERRUPTED_TEXT}</p>
         <button
           type="button"
@@ -340,7 +421,7 @@ export default function LandoltClient() {
               setLeavingInterrupted(false);
             });
           }}
-          className={`${PRIMARY_LARGE_ACTION_CLASS} disabled:cursor-wait disabled:opacity-60`}
+          className={`${largeActionClass} disabled:cursor-wait disabled:opacity-60`}
         >
           {leavingInterrupted ? SETTING_UP : START_NEW_TEST}
         </button>
@@ -358,25 +439,42 @@ export default function LandoltClient() {
 
   if (snap.phase === "stopped" || (snap.phase === "error" && snap.sessionId !== null)) {
     const stopped = snap.phase === "stopped";
+    const mainLine = stopped
+      ? STOPPED_HEADING
+      : (snap.errorMessage ?? MSG_SESSION_CANNOT_CONTINUE);
     const reasonText = stopped ? stopReasonText(snap.stopReason) : null;
     const setUpScreenAgain =
       stopped && (snap.stopReason === "calibration" || snap.stopReason === null);
     // No resume on this page, so an error never offers Refresh: a reload only ends the test.
     return (
       <main className="mx-auto flex w-full max-w-xl flex-1 flex-col items-center justify-center gap-6 px-6 py-10 text-center">
-        <p className="text-3xl font-semibold text-neutral-100">
-          {stopped ? STOPPED_HEADING : (snap.errorMessage ?? MSG_SESSION_CANNOT_CONTINUE)}
-        </p>
+        {forCustomer ? (
+          <h1
+            ref={focusOnMount}
+            tabIndex={-1}
+            className="text-3xl font-semibold text-neutral-100 outline-none"
+          >
+            {mainLine}
+          </h1>
+        ) : (
+          <p className="text-3xl font-semibold text-neutral-100">{mainLine}</p>
+        )}
         {reasonText !== null && (
           <p className="text-2xl leading-relaxed text-neutral-300">{reasonText}</p>
         )}
         {setUpScreenAgain ? (
-          <Link href="/display/calibrate" className={PRIMARY_LARGE_ACTION_CLASS}>
+          <Link href="/display/calibrate" className={largeActionClass}>
             {SET_UP_SCREEN_LINK}
           </Link>
         ) : (
-          <button type="button" onClick={goBackToStart} className={PRIMARY_LARGE_ACTION_CLASS}>
-            {START_NEW_TEST}
+          <button
+            type="button"
+            disabled={goingBack}
+            aria-busy={goingBack || undefined}
+            onClick={goBackToStart}
+            className={goingBack ? `${largeActionClass} ${BUSY_CLASS}` : largeActionClass}
+          >
+            {goingBackLabel ? SETTING_UP : START_NEW_TEST}
           </button>
         )}
       </main>
@@ -384,12 +482,32 @@ export default function LandoltClient() {
   }
 
   if (snap.sessionId === null && (calibration === null || validity === null || !validity.ok)) {
+    const zoomIsWrong =
+      forCustomer &&
+      deviceContext !== null &&
+      outerWidthCssPx !== null &&
+      zoomSignal(outerWidthCssPx, deviceContext.viewportWidthCssPx).state === "not-default";
+    if (zoomIsWrong) {
+      // The browser zoom alone makes a good set-up look changed, so it is put right first. No link to
+      // the set-up page here: useCalibration follows the zoom and this screen goes away by itself.
+      return (
+        <main className="mx-auto flex w-full max-w-xl flex-1 flex-col items-center justify-center px-6">
+          <div
+            role="status"
+            className="rounded border border-amber-300/60 bg-amber-300/10 p-3 text-left"
+          >
+            <p className="text-lg font-medium text-neutral-100">{CAL_ZOOM_WARNING_HEADING}</p>
+            <p className="mt-1 text-base text-neutral-300">{CAL_ZOOM_WARNING_BODY}</p>
+          </div>
+        </main>
+      );
+    }
     return (
       <main className="mx-auto flex flex-1 flex-col items-center justify-center gap-4 px-6 text-center">
         <p className="text-neutral-300">{SET_UP_SCREEN_FIRST}</p>
         <Link
           href="/display/calibrate"
-          className="text-sky-400 underline underline-offset-4 hover:text-sky-300"
+          className={`${forCustomer ? "inline-flex min-h-11 items-center " : ""}text-sky-400 underline underline-offset-4 hover:text-sky-300`}
         >
           {SET_UP_SCREEN_LINK}
         </Link>
@@ -437,7 +555,7 @@ export default function LandoltClient() {
     }
     return (
       <main className="relative flex min-h-full flex-1 items-center justify-center bg-white">
-        {!snap.currentPractice && snap.eye !== null && (
+        {!forCustomer && !snap.currentPractice && snap.eye !== null && (
           <p className="absolute top-4 left-1/2 -translate-x-1/2 text-sm text-neutral-500">
             {eyeLabel(snap.eye)}
           </p>
@@ -467,97 +585,143 @@ export default function LandoltClient() {
   const showCodeAgain =
     snap.phase === "ready" && codeAgainSessionId !== null && codeAgainSessionId === snap.sessionId;
 
+  const wearingChoice = (
+    <ChoiceGroup
+      id="wearing-question"
+      question={WEARING_QUESTION}
+      name="correction"
+      choices={CORRECTION_CHOICES}
+      labels={CORRECTION_OPTIONS}
+      value={correction}
+      forCustomer={forCustomer}
+      onChoose={(choice) => {
+        setCorrection(choice);
+        if (startHint === "wearing") {
+          setStartHint(null);
+        }
+      }}
+    />
+  );
+  const distanceSection = (
+    <section aria-labelledby="distance-heading" className="flex flex-col gap-3">
+      <h2 id="distance-heading" className="text-xl font-semibold text-neutral-100">
+        {DISTANCE_HEADING}
+      </h2>
+      <p aria-live="polite" className="text-base leading-relaxed text-neutral-300">
+        {distanceInstruction(distanceMm)}
+      </p>
+      {distanceMm === SMALL_ROOM_DISTANCE_MM && (
+        <p className="text-base leading-relaxed text-neutral-300">{TWO_M_NOTE}</p>
+      )}
+      <button
+        type="button"
+        onClick={() => {
+          switchDistance(
+            distanceMm === SMALL_ROOM_DISTANCE_MM
+              ? DEFAULT_TEST_DISTANCE_MM
+              : SMALL_ROOM_DISTANCE_MM,
+          );
+        }}
+        className={`${TEXT_ACTION_CLASS} self-start`}
+      >
+        {distanceMm === SMALL_ROOM_DISTANCE_MM ? USE_3M_LINK : SMALL_ROOM_LINK}
+      </button>
+      <p className="text-base leading-relaxed text-neutral-300">{DISTANCE_PHONE_NOTE}</p>
+      <label className="flex min-h-11 cursor-pointer items-center gap-3 text-base text-neutral-100">
+        <input
+          type="checkbox"
+          checked={distanceConfirmed}
+          onChange={(event) => {
+            setDistanceConfirmed(event.target.checked);
+            if (event.target.checked && startHint === "distance") {
+              setStartHint(null);
+            }
+          }}
+          className="h-5 w-5 shrink-0 cursor-pointer"
+        />
+        {distanceConfirmLabel(distanceMm)}
+      </label>
+    </section>
+  );
+
   return (
     <main className="mx-auto flex w-full max-w-xl flex-1 flex-col gap-6 px-6 py-10">
-      <header className="flex flex-col gap-2">
-        <h1 className="text-2xl font-semibold text-neutral-100">{LANDOLT_PAGE_TITLE}</h1>
-        <p className="text-base text-neutral-400">{LANDOLT_STAFF_LINE}</p>
-      </header>
+      {!forCustomer && (
+        <header className="flex flex-col gap-2">
+          <h1 className="text-2xl font-semibold text-neutral-100">{LANDOLT_PAGE_TITLE}</h1>
+          <p className="text-base text-neutral-400">{LANDOLT_STAFF_LINE}</p>
+        </header>
+      )}
 
       {(snap.phase === "idle" || snap.phase === "error") && (
         <section className="flex flex-col gap-6">
-          <ChoiceGroup
-            id="eye-question"
-            question={EYE_QUESTION}
-            name="eye"
-            choices={LANDOLT_EYES}
-            labels={EYE_LABELS}
-            value={eye}
-            onChoose={(choice) => {
-              setEye(choice);
-              if (startHint === "eye") {
-                setStartHint(null);
-              }
-            }}
-          />
-          <ChoiceGroup
-            id="wearing-question"
-            question={WEARING_QUESTION}
-            name="correction"
-            choices={CORRECTION_CHOICES}
-            labels={CORRECTION_OPTIONS}
-            value={correction}
-            onChoose={(choice) => {
-              setCorrection(choice);
-              if (startHint === "wearing") {
-                setStartHint(null);
-              }
-            }}
-          />
-          <ChoiceGroup
-            id="crowding-question"
-            question={CROWDING_QUESTION}
-            name="crowding"
-            choices={LANDOLT_CROWDINGS}
-            labels={CROWDING_LABELS}
-            value={crowding}
-            onChoose={(choice) => {
-              setCrowding(choice);
-              if (startHint === "crowding") {
-                setStartHint(null);
-              }
-            }}
-          />
-          <section aria-labelledby="distance-heading" className="flex flex-col gap-3">
-            <h2 id="distance-heading" className="text-xl font-semibold text-neutral-100">
-              {DISTANCE_HEADING}
-            </h2>
-            <p aria-live="polite" className="text-base leading-relaxed text-neutral-300">
-              {distanceInstruction(distanceMm)}
-            </p>
-            {distanceMm === SMALL_ROOM_DISTANCE_MM && (
-              <p className="text-base leading-relaxed text-neutral-300">{TWO_M_NOTE}</p>
-            )}
-            <button
-              type="button"
-              onClick={() => {
-                switchDistance(
-                  distanceMm === SMALL_ROOM_DISTANCE_MM
-                    ? DEFAULT_TEST_DISTANCE_MM
-                    : SMALL_ROOM_DISTANCE_MM,
-                );
-              }}
-              className={`${TEXT_ACTION_CLASS} self-start`}
-            >
-              {distanceMm === SMALL_ROOM_DISTANCE_MM ? USE_3M_LINK : SMALL_ROOM_LINK}
-            </button>
-            <p className="text-base leading-relaxed text-neutral-300">{DISTANCE_PHONE_NOTE}</p>
-            <label className="flex min-h-11 cursor-pointer items-center gap-3 text-base text-neutral-100">
-              <input
-                type="checkbox"
-                checked={distanceConfirmed}
-                onChange={(event) => {
-                  setDistanceConfirmed(event.target.checked);
-                  if (event.target.checked && startHint === "distance") {
+          {forCustomer ? (
+            <>
+              {wearingChoice}
+              <p className={BODY_CLASS}>{SAFETY_NOTICE}</p>
+              <p className={BODY_CLASS}>{PRIVACY_NOTICE}</p>
+              {distanceSection}
+              <section aria-labelledby="gap-heading" className="flex flex-col gap-3">
+                <h2 id="gap-heading" className="text-xl font-semibold text-neutral-100">
+                  {QUICK_GAP_QUESTION}
+                </h2>
+                <p className={BODY_CLASS}>{QUICK_GAP_INSTRUCTION}</p>
+                <p className="text-base leading-relaxed font-bold text-neutral-100">
+                  {QUICK_DO_NOT_GUESS}
+                </p>
+              </section>
+            </>
+          ) : (
+            <>
+              <ChoiceGroup
+                id="eye-question"
+                question={EYE_QUESTION}
+                name="eye"
+                choices={LANDOLT_EYES}
+                labels={EYE_LABELS}
+                value={eye}
+                onChoose={(choice) => {
+                  setEye(choice);
+                  if (startHint === "eye") {
                     setStartHint(null);
                   }
                 }}
-                className="h-5 w-5 shrink-0 cursor-pointer"
               />
-              {distanceConfirmLabel(distanceMm)}
-            </label>
-          </section>
-          <button type="button" onClick={pressStart} className={PRIMARY_ACTION_CLASS}>
+              {wearingChoice}
+              <ChoiceGroup
+                id="crowding-question"
+                question={CROWDING_QUESTION}
+                name="crowding"
+                choices={LANDOLT_CROWDINGS}
+                labels={CROWDING_LABELS}
+                value={crowding}
+                onChoose={(choice) => {
+                  setCrowding(choice);
+                  if (startHint === "crowding") {
+                    setStartHint(null);
+                  }
+                }}
+              />
+              {distanceSection}
+            </>
+          )}
+          {forCustomer && (
+            <p className={BODY_CLASS}>
+              {DIFFERENT_SCREEN_QUESTION}{" "}
+              <Link
+                href="/display/calibrate"
+                className="inline-flex min-h-11 items-center text-sky-400 underline underline-offset-4 hover:text-sky-300"
+              >
+                {SET_UP_SCREEN_AGAIN_LINK}
+              </Link>
+              .
+            </p>
+          )}
+          <button
+            type="button"
+            onClick={pressStart}
+            className={forCustomer ? CUSTOMER_ACTION_CLASS : PRIMARY_ACTION_CLASS}
+          >
             Start
           </button>
           {startMessage !== null && (
@@ -565,7 +729,8 @@ export default function LandoltClient() {
               key={startPressCount}
               ref={startMessageRef}
               role="alert"
-              className="scroll-mb-4 rounded border border-amber-300/60 bg-amber-300/10 p-3"
+              tabIndex={forCustomer ? -1 : undefined}
+              className={`scroll-mb-4 rounded border border-amber-300/60 bg-amber-300/10 p-3${forCustomer ? " outline-none" : ""}`}
             >
               <p className="text-lg font-medium text-neutral-100">{startMessage}</p>
             </div>
@@ -637,8 +802,16 @@ export default function LandoltClient() {
             </>
           )}
           {snap.phase !== "creating" && (
-            <button type="button" onClick={goBackToStart} className={SECONDARY_ACTION_CLASS}>
-              {BACK_TO_START}
+            <button
+              type="button"
+              disabled={goingBack}
+              aria-busy={goingBack || undefined}
+              onClick={goBackToStart}
+              className={
+                goingBack ? `${SECONDARY_ACTION_CLASS} ${BUSY_CLASS}` : SECONDARY_ACTION_CLASS
+              }
+            >
+              {goingBackLabel ? SETTING_UP : BACK_TO_START}
             </button>
           )}
           {snap.phase === "ready" && !showCodeAgain && snap.qrDataUrl !== null && (
@@ -655,7 +828,38 @@ export default function LandoltClient() {
         </section>
       )}
 
-      {snap.phase === "complete" && snap.result !== null && (
+      {forCustomer &&
+        snap.phase === "complete" &&
+        snap.result !== null &&
+        snap.correction !== null && (
+          <section className="flex flex-col gap-4">
+            <h1
+              ref={focusOnMount}
+              tabIndex={-1}
+              className="text-2xl font-semibold text-neutral-100 outline-none"
+            >
+              {QUICK_RESULT_HEADING}
+            </h1>
+            <p className="text-xl leading-relaxed text-neutral-100">
+              {quickResultSentence(snap.result, snap.correction)}
+            </p>
+            <p className={BODY_CLASS}>{DISTANCE_ONLY_NOTICE}</p>
+            <p className={BODY_CLASS}>{SAFETY_NOTICE}</p>
+            <button
+              type="button"
+              onClick={() => {
+                setCorrection(null);
+                setStartHint(null);
+                startAnotherTest();
+              }}
+              className={CUSTOMER_ACTION_CLASS}
+            >
+              {QUICK_TEST_AGAIN}
+            </button>
+          </section>
+        )}
+
+      {!forCustomer && snap.phase === "complete" && snap.result !== null && (
         <section aria-labelledby="result-heading" className="flex flex-col gap-4">
           <h2 id="result-heading" className="text-xl font-semibold text-neutral-100">
             {RESULT_HEADING}

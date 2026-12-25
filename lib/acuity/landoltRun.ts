@@ -14,12 +14,14 @@ import { metresText } from "./distanceSetup";
 import { landoltLabelForStep } from "./landoltLabel";
 import {
   C_COARSEST_STEP_INDEX,
+  C_FINEST_STEP_INDEX,
   LANDOLT_DIRECTIONS,
   outcomeFor,
   pickDirection,
   recordCTrial,
   startCStaircase,
   type CAttempt,
+  type CFloorStepIndex,
   type CResult,
   type CStaircaseState,
   type LandoltAnswer,
@@ -87,8 +89,9 @@ export function practiceStepIndex(stepIndices: readonly number[]): number {
 export function startLandoltPlan(
   stepIndices: readonly number[],
   random: () => number,
+  floorStepIndex: CFloorStepIndex = C_FINEST_STEP_INDEX,
 ): LandoltPlan | null {
-  const started = startCStaircase(stepIndices);
+  const started = startCStaircase(stepIndices, floorStepIndex);
   if (started.status !== "running") {
     return null;
   }

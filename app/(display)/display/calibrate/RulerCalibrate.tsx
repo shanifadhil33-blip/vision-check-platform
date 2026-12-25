@@ -7,14 +7,17 @@ import {
   isPlausiblePixelPitch,
   pixelPitchMm,
   rulerBarCssPx,
+  zoomSignal,
   type Calibration,
   type CardMatchAttempt,
   type DeviceContext,
 } from "@/lib/calibration";
+import { SAVE_BUTTON_BLOCKED_CLASS, SAVE_BUTTON_CLASS, ZoomWarning } from "./CardMatcher";
 import { CARD_ZONE_MARGIN_CSS_PX } from "./CardZone";
 import { isPinchZoomed, PINCH_ZOOM_MESSAGE_RULER } from "./pinchGuard";
 
 const INVALID_LENGTH_MESSAGE = "Type the length in mm, for example 98.5.";
+const ZOOM_WARNING_ID = "ruler-zoom-warning";
 const IMPLAUSIBLE_LENGTH_MESSAGE =
   "That length doesn’t fit this screen. Measure the bar again and check the number.";
 
@@ -25,6 +28,7 @@ function focusOnMount(element: HTMLElement | null): void {
 type RulerCalibrateProps = {
   cssPxPerMmEstimate: number;
   deviceContext: DeviceContext;
+  outerWidthCssPx: number;
   showDiagnostics: boolean;
   cardMatchAttempts: CardMatchAttempt[];
   onSave: (calibration: Calibration) => void;
@@ -34,6 +38,7 @@ type RulerCalibrateProps = {
 export function RulerCalibrate({
   cssPxPerMmEstimate,
   deviceContext,
+  outerWidthCssPx,
   showDiagnostics,
   cardMatchAttempts,
   onSave,
@@ -47,9 +52,14 @@ export function RulerCalibrate({
   );
   const [measuredText, setMeasuredText] = useState("");
   const [blockedMessage, setBlockedMessage] = useState<string | null>(null);
+  const zoomBlocked =
+    zoomSignal(outerWidthCssPx, deviceContext.viewportWidthCssPx).state === "not-default";
 
   function handleSave(event: FormEvent<HTMLFormElement>): void {
     event.preventDefault();
+    if (zoomBlocked) {
+      return;
+    }
     if (isPinchZoomed()) {
       setBlockedMessage(PINCH_ZOOM_MESSAGE_RULER);
       return;
@@ -204,17 +214,22 @@ export function RulerCalibrate({
             {blockedMessage}
           </p>
         ) : null}
+        {zoomBlocked ? <ZoomWarning id={ZOOM_WARNING_ID} /> : null}
         <div className="flex w-full flex-col items-stretch gap-3">
           <button
             type="submit"
-            className="rounded bg-sky-500 px-4 py-2 font-medium text-neutral-950 hover:bg-sky-400"
+            disabled={zoomBlocked}
+            aria-describedby={zoomBlocked ? ZOOM_WARNING_ID : undefined}
+            className={
+              zoomBlocked ? `${SAVE_BUTTON_CLASS} ${SAVE_BUTTON_BLOCKED_CLASS}` : SAVE_BUTTON_CLASS
+            }
           >
             Save
           </button>
           <button
             type="button"
             onClick={onBack}
-            className="rounded border border-neutral-600 px-4 py-2 text-neutral-200 hover:border-neutral-400"
+            className="min-h-11 rounded border border-neutral-600 px-4 py-2 text-neutral-200 hover:border-neutral-400"
           >
             Back to the card
           </button>

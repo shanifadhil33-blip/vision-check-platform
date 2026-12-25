@@ -183,7 +183,9 @@ export function testQualityPayload(input: {
 
 /**
  * Whether the screen is still fit to show the current letter.
- * Order is fixed: calibration, then zoom, then window. "unknown" zoom passes.
+ * Order is fixed: zoom, then calibration, then window. Browser zoom changes the
+ * device pixel ratio, so it fails the calibration too; zoom comes first because
+ * putting it back to 100% is then all that is needed. "unknown" zoom passes.
  */
 export function setupCheck(input: {
   validityOk: boolean;
@@ -191,11 +193,11 @@ export function setupCheck(input: {
   drawableStepIndices: readonly number[];
   currentStepIndex: number | null;
 }): "ok" | "calibration" | "zoom" | "window" {
-  if (!input.validityOk) {
-    return "calibration";
-  }
   if (input.zoomState === "not-default") {
     return "zoom";
+  }
+  if (!input.validityOk) {
+    return "calibration";
   }
   if (
     input.currentStepIndex !== null &&

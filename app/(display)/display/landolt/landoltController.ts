@@ -9,6 +9,7 @@
  * the canvas reports back what it drew and a mismatch is never saved.
  */
 
+import QRCode from "qrcode";
 import type { Calibration } from "@/lib/calibration";
 import { pixelPitchMm } from "@/lib/calibration";
 import { computeTestLevels } from "@/lib/acuity/testLevels";
@@ -29,12 +30,7 @@ import {
   type DistanceConfirmation,
 } from "@/lib/acuity/distanceSetup";
 import { STOPPED_HEADING } from "@/lib/acuity/flowWording";
-import {
-  C_FINEST_STEP_INDEX,
-  type CResult,
-  type LandoltAnswer,
-  type LandoltDirection,
-} from "@/lib/acuity/landoltStaircase";
+import type { CResult, LandoltAnswer, LandoltDirection } from "@/lib/acuity/landoltStaircase";
 import {
   answerC,
   inPractice,
@@ -61,12 +57,14 @@ import {
 } from "@/lib/acuity/qualityRecord";
 import {
   MSG_C_CONNECTION,
-  MSG_C_NOT_MEASURED,
+  msgCNotMeasured,
   msgCScreenCannotShow,
   type LandoltCrowding,
   type LandoltEye,
+  type LandoltJourney,
 } from "@/lib/acuity/landoltWording";
 import { getAnsweredLatencies, setSessionState as rpcSetSessionState } from "@/lib/db/rpc";
+import type { SessionView } from "@/lib/db/payloads";
 import type { Json } from "@/lib/db/types";
 import { joinSessionChannel, type SessionChannel } from "@/lib/session/channel";
 import {
@@ -75,6 +73,7 @@ import {
   landoltAwaitingResponseState,
   landoltCrowdingOf,
   landoltCompleteState,
+  landoltFloorOf,
   parseAnyLoopState,
   readyState,
   type LandoltRunContext,
@@ -91,7 +90,7 @@ import type { LandoltMeasurement } from "./LandoltCanvas";
 import {
   cSizeClosedPayload,
   drawnCMatchesPlan,
-  LANDOLT_CLIENT_BUILD,
+  landoltClientBuildOf,
   landoltPresentationPayload,
   landoltScoredVoidCount,
   landoltTestQualityPayload,
@@ -135,6 +134,8 @@ export type LandoltSnapshot = {
   correction: RunContext["correction"] | null;
   /** Isolated or crowded C for this run; every C of the run, practice too, is drawn this way. */
   crowding: LandoltCrowding | null;
+  /** "quick" for the customer quick check; null for staff. */
+  journey: LandoltJourney | null;
   result: CResult | null;
   scoredCount: number;
   notSureCount: number;
@@ -161,6 +162,8 @@ type SetupProbe = () => {
 };
 
 const POLL_MS = 3000;
+/** The wait before the one further try of a save that failed for the network. */
+export const SAVE_RETRY_WAIT_MS = 2000;
 
 /** No resume on this page, so a lost connection means starting again. */
 const MSG_CONNECTION = MSG_C_CONNECTION;
@@ -184,6 +187,7 @@ const SERVER_SNAPSHOT: LandoltSnapshot = {
   eye: null,
   correction: null,
   crowding: null,
+  journey: null,
   result: null,
   scoredCount: 0,
   notSureCount: 0,
@@ -210,6 +214,8 @@ let startInFlight = false;
 let beginInFlight = false;
 let distanceAbandonInFlight = false;
 let measureInFlight = false;
+/** The newest C measured while an earlier C was still being saved; processed when that save ends. */
+let keptMeasurement: LandoltMeasurement | null = null;
 let advanceInFlight = false;
 let backInFlight = false;
 let disposed = false;
@@ -222,6 +228,15 @@ let straySessionClose: Promise<void> | null = null;
 let visibilityGeneration = 0;
 let visibilityChain: Promise<void> = Promise.resolve();
 let stateChain: Promise<void> = Promise.resolve();
+/**
+ * Work that may still be waiting for a request: polls, saves of a C, visibility
+ * changes, a start, a Back. start() waits for what is left of it, so nothing
+ * from an earlier test can write to, or load over, the next test's session.
+ * The wait ends because everything in it does: every request has a time limit
+ * (lib/db/rpc.ts), and so do the nudges (the realtime library's own) and the
+ * wait before a second try (SAVE_RETRY_WAIT_MS).
+ */
+const pendingWork = new Set<Promise<void>>();
 /** Voided Cs by trial index. Their answers are kept in the database and never scored. */
 const voidedTrials = new Map<number, ActiveC>();
 /**
@@ -274,7 +289,7 @@ function clearSessionIdFromUrl(): void {
  * Browser Back or Forward. Returns "back-to-start" when the address lost its
  * session while the page is past Start; the caller then takes the same path
  * as the Back to the start button. While a session is being created the
- * address is left alone.
+ * address is left alone. A result stays on screen: it cannot be opened again.
  */
 export function addressPopped(): "back-to-start" | "none" {
   const phase = cachedSnapshot.phase;
@@ -283,7 +298,9 @@ export function addressPopped(): "back-to-start" | "none" {
   }
   const sessionId = addressSessionId();
   if (sessionId === null) {
-    return phase === "idle" || phase === "interrupted" ? "none" : "back-to-start";
+    return phase === "idle" || phase === "interrupted" || phase === "complete"
+      ? "none"
+      : "back-to-start";
   }
   if (sessionId !== cachedSnapshot.sessionId) {
     window.history.replaceState(window.history.state, "", pageUrl(cachedSnapshot.sessionId));
@@ -348,6 +365,7 @@ function resetRunMemory(): void {
   voidEventSent.clear();
   voidStateSaved.clear();
   skippingDuplicateTrial = false;
+  keptMeasurement = null;
   visibilityGeneration += 1;
   visibilityChain = Promise.resolve();
 }
@@ -414,6 +432,15 @@ function fail(message: string, reason: string, error?: unknown): void {
   });
 }
 
+function trackWork(work: Promise<void>): Promise<void> {
+  pendingWork.add(work);
+  const done = (): void => {
+    pendingWork.delete(work);
+  };
+  void work.then(done, done);
+  return work;
+}
+
 function enqueueState<T>(fn: () => Promise<T>): Promise<T> {
   const result = stateChain.then(fn, fn);
   stateChain = result.then(
@@ -432,6 +459,59 @@ function writeState(
   return enqueueState(() => sessionStore.setState(status, currentState));
 }
 
+function waitBeforeSecondTry(): Promise<void> {
+  return new Promise((resolve) => {
+    setTimeout(resolve, SAVE_RETRY_WAIT_MS);
+  });
+}
+
+/**
+ * A "running" write with one more try after a network failure. The first try may have reached the
+ * server although its reply did not come back. So the second try goes out only while the session is
+ * still at the version the first try was sent with: a poll that has seen a newer version means
+ * something was written, perhaps the phone's answer, and writing again would undo it. In that case,
+ * and on a version conflict, a fresh read decides whether the first try was saved. Nothing is sent
+ * once stillCurrent says no, checked after the wait and again when its turn in the queue comes.
+ */
+async function writeRunningRetryOnce(
+  currentState: Json,
+  stillCurrent: () => boolean,
+  isSaved: (session: SessionView) => boolean,
+): Promise<WriteResult> {
+  const sessionId = sessionStore.getSnapshot().sessionId;
+  let firstVersion: number | null = null;
+  const first = await enqueueState(() => {
+    firstVersion = sessionStore.getSnapshot().version;
+    return sessionStore.setState("running", currentState);
+  });
+  if (first.ok || first.error.kind !== "network") {
+    return first;
+  }
+  await waitBeforeSecondTry();
+  if (!stillCurrent()) {
+    return first;
+  }
+  return enqueueState(async () => {
+    const before = sessionStore.getSnapshot();
+    if (!stillCurrent() || sessionId === null || before.sessionId !== sessionId) {
+      return first;
+    }
+    let failed: WriteResult = first;
+    if (before.version === firstVersion) {
+      const second = await sessionStore.setState("running", currentState);
+      if (second.ok || second.error.kind !== "version-conflict" || !stillCurrent()) {
+        return second;
+      }
+      failed = second;
+    }
+    const read = await sessionStore.loadSession(sessionId);
+    if (read.ok && isSaved(read.data)) {
+      return { ok: true, data: { status: read.data.status, version: read.data.version } };
+    }
+    return failed;
+  });
+}
+
 /** Never writes a session that is complete, already abandoned or no longer the one in the store. */
 function writeAbandoned(sessionId: string, currentState: Json): Promise<WriteResult | null> {
   return enqueueState(async () => {
@@ -445,6 +525,47 @@ function writeAbandoned(sessionId: string, currentState: Json): Promise<WriteRes
       return null;
     }
     return sessionStore.setState("abandoned", currentState);
+  });
+}
+
+/**
+ * The complete write. A network failure gets one more try, because without it a finished test is
+ * lost. The first try may have reached the server although its reply did not come back: then the
+ * second gives a version conflict, setState reloads the session, and complete on this same session
+ * means it is saved. The second try, after SAVE_RETRY_WAIT_MS, is not sent once the run has ended or
+ * the session is abandoned.
+ */
+async function writeCompleteRetryOnce(
+  sessionId: string | null,
+  generation: number,
+  currentState: Json,
+): Promise<WriteResult> {
+  const first = await writeState("complete", currentState);
+  if (first.ok || first.error.kind !== "network") {
+    return first;
+  }
+  await waitBeforeSecondTry();
+  if (generation !== runGeneration) {
+    return first;
+  }
+  return enqueueState(async () => {
+    const before = sessionStore.getSnapshot();
+    if (
+      generation !== runGeneration ||
+      before.sessionId !== sessionId ||
+      before.status === "abandoned"
+    ) {
+      return first;
+    }
+    const second = await sessionStore.setState("complete", currentState);
+    if (second.ok || second.error.kind !== "version-conflict") {
+      return second;
+    }
+    const after = sessionStore.getSnapshot();
+    if (after.sessionId === sessionId && after.status === "complete" && after.version !== null) {
+      return { ok: true, data: { status: after.status, version: after.version } };
+    }
+    return second;
   });
 }
 
@@ -535,12 +656,15 @@ function showSessionEndedScreen(message: string, reason: string, error?: unknown
   if (setupStopped) {
     return;
   }
+  // Requests still in flight end at their next check and never draw over this screen.
+  runGeneration += 1;
   clearCountdown();
   stopPoll();
   leaveChannel();
   stopVisibilityTracking();
   releaseScreenAwake();
   activeTrial = null;
+  keptMeasurement = null;
   clearSessionIdFromUrl();
   reportClientError(message, reason, error);
   const heldSessionId = sessionStore.getSnapshot().sessionId;
@@ -668,10 +792,15 @@ function cannotShowCrowding(): LandoltCrowding {
   return run === null ? (cachedSnapshot.crowding ?? "isolated") : landoltCrowdingOf(run);
 }
 
-function evaluateSetup(viewport?: {
-  viewportWidthCssPx: number;
-  viewportHeightCssPx: number;
-}): "ok" | "calibration" | "zoom" | "window" | null {
+/** Whose message to show: the run's journey, else the one shown on screen. */
+function cannotShowJourney(): LandoltJourney | null {
+  return run === null ? cachedSnapshot.journey : (run.journey ?? null);
+}
+
+/** stepIndexToCheck: the size that must fit. Left out: the size on screen now. */
+function evaluateSetup(
+  stepIndexToCheck?: number,
+): "ok" | "calibration" | "zoom" | "window" | null {
   if (setupProbe === null || calibration === null || cachedSnapshot.distanceMm === null) {
     return null;
   }
@@ -683,10 +812,10 @@ function evaluateSetup(viewport?: {
       distanceMm: cachedSnapshot.distanceMm,
       pixelPitchMm: pixelPitchMm(calibration.cssPxPerMm, calibration.devicePixelRatio),
       cssPxPerMm: calibration.cssPxPerMm,
-      viewportWidthCssPx: viewport?.viewportWidthCssPx ?? probe.viewportWidthCssPx,
-      viewportHeightCssPx: viewport?.viewportHeightCssPx ?? probe.viewportHeightCssPx,
+      viewportWidthCssPx: probe.viewportWidthCssPx,
+      viewportHeightCssPx: probe.viewportHeightCssPx,
       format: landoltTestFormat(crowding),
-      finestStepIndex: C_FINEST_STEP_INDEX,
+      finestStepIndex: landoltFloorOf(run),
     }).stepIndices;
   } catch (error) {
     console.error(error);
@@ -696,7 +825,7 @@ function evaluateSetup(viewport?: {
     validityOk: probe.validityOk,
     zoomState: probe.zoomState,
     drawableStepIndices,
-    currentStepIndex: currentStepForSetup(),
+    currentStepIndex: stepIndexToCheck ?? currentStepForSetup(),
   });
 }
 
@@ -714,18 +843,24 @@ export function checkSetupNow(): void {
   if (outcome === null || outcome === "ok") {
     return;
   }
-  void stopForSetup(outcome);
+  stopForSetup(outcome);
 }
 
-async function stopForSetup(reason: "calibration" | "zoom" | "window"): Promise<void> {
-  if (setupStopped || disposed) {
-    return;
-  }
-  setupStopped = true;
-  clearCountdown();
-  visibilityGeneration += 1;
-  const currentRun = run;
-  if (currentRun !== null) {
+/**
+ * Saves a stop for setup: the event, the stopped quality write, then abandoned. Checked before each
+ * save: once the page has been left, or the store holds another session, nothing more is written and
+ * the session stays remembered, so closeStraySession closes it when the page is next opened.
+ */
+async function saveStopForSetup(
+  reason: "calibration" | "zoom" | "window",
+  stoppedRun: LandoltRunContext,
+  sessionId: string,
+): Promise<void> {
+  const left = (): boolean => disposed || sessionStore.getSnapshot().sessionId !== sessionId;
+  try {
+    if (left()) {
+      return;
+    }
     const eventResult = await sessionStore.appendEvent({
       type: "stopped_for_setup",
       payload: { reason },
@@ -733,19 +868,58 @@ async function stopForSetup(reason: "calibration" | "zoom" | "window"): Promise<
     if (!eventResult.ok) {
       console.error(eventResult.error);
     }
-    writeQualityStopped(stopReason({ kind: "setup", reason }));
-    await writeAbandonedRetryOnce(readyState(currentRun));
-    const heldSessionId = sessionStore.getSnapshot().sessionId;
-    if (heldSessionId !== null) {
-      forgetOpenSession(heldSessionId);
+    if (left()) {
+      return;
     }
+    writeQualityStopped(stopReason({ kind: "setup", reason }));
+    await writeAbandonedRetryOnce(readyState(stoppedRun));
+    if (left()) {
+      return;
+    }
+    forgetOpenSession(sessionId);
+    sessionStore.reset();
+  } catch (error) {
+    console.error(error);
   }
+}
+
+/**
+ * Shows the stopped screen at once, so a C that no longer fits never stays up. The stop is saved in
+ * the background; start() and backToStart() wait for it.
+ */
+function stopForSetup(reason: "calibration" | "zoom" | "window"): void {
+  if (setupStopped || disposed) {
+    return;
+  }
+  setupStopped = true;
+  // Requests still in flight end at their next check and never draw over the stopped screen.
+  runGeneration += 1;
+  visibilityGeneration += 1;
+  const stoppedRun = run;
+  const heldSessionId = sessionStore.getSnapshot().sessionId;
+  clearCountdown();
   stopPoll();
   leaveChannel();
   stopVisibilityTracking();
   releaseScreenAwake();
   activeTrial = null;
+  keptMeasurement = null;
   clearSessionIdFromUrl();
+  if (stoppedRun !== null && heldSessionId !== null) {
+    const previousClose = endedSessionClose;
+    const close = (async () => {
+      if (previousClose !== null) {
+        await previousClose;
+      }
+      await saveStopForSetup(reason, stoppedRun, heldSessionId);
+    })();
+    endedSessionClose = close;
+    void close.finally(() => {
+      if (endedSessionClose === close) {
+        endedSessionClose = null;
+      }
+    });
+  }
   patch({
     phase: "stopped",
     sessionId: null,
@@ -769,6 +943,7 @@ async function abandonForDistanceMismatch(
     return;
   }
   distanceAbandonInFlight = true;
+  const generation = runGeneration;
   clearCountdown();
   stopPoll();
   leaveChannel();
@@ -780,7 +955,13 @@ async function abandonForDistanceMismatch(
     if (!mismatchEvent.ok) {
       console.error(mismatchEvent.error);
     }
+    if (generation !== runGeneration) {
+      return;
+    }
     await writeAbandonedRetryOnce(readyState(run));
+    if (generation !== runGeneration) {
+      return;
+    }
     fail(
       MSG_SETUP_FAILED,
       `distance_mismatch confirmed ${String(confirmedMm)} stored ${String(storedMm)}`,
@@ -817,11 +998,11 @@ function finishCountdown(): void {
   }
   const outcome = afterCountdown(evaluateSetup());
   if (outcome.kind === "begin") {
-    void beginTrials();
+    void trackWork(beginTrials());
     return;
   }
   if (outcome.kind === "stop-setup") {
-    void stopForSetup(outcome.reason);
+    stopForSetup(outcome.reason);
     return;
   }
   fail(MSG_SETUP_FAILED, "after_countdown_setup_null");
@@ -1000,10 +1181,14 @@ async function logTestQualityFailure(sessionId: string | null, message: string):
 type QualityObject = { [key: string]: Json };
 
 /** Sends one quality write for this run's eye; a failure appends test_quality_write_failed and the test carries on. */
-function sendQuality(eye: LandoltEye, quality: sessionStore.QualityWrite): Promise<void> {
+function sendQuality(
+  eye: LandoltEye,
+  quality: sessionStore.QualityWrite,
+  options: sessionStore.QualityWriteOptions = {},
+): Promise<void> {
   const sessionId = sessionStore.getSnapshot().sessionId;
   return sessionStore
-    .upsertTestQualityForEye(eye, quality)
+    .upsertTestQualityForEye(eye, quality, options)
     .then(async (result) => {
       if (!result.ok) {
         console.error(result.error);
@@ -1152,7 +1337,8 @@ function snapshotCounts(): Pick<LandoltSnapshot, "scoredCount" | "notSureCount" 
 /**
  * The final write: today's fields first, then the counts, the calibration and stop_reason null.
  * Queued synchronously and never awaited. Skipped when the store no longer holds the finished
- * session, so it can never go to another session.
+ * session, so it can never go to another session. The only quality write that is sent a second
+ * time after a network failure, because no later write would repair the row.
  */
 function writeQualityFinal(
   runSessionId: string | null,
@@ -1185,7 +1371,9 @@ function writeQualityFinal(
     void logTestQualityFailure(runSessionId, message);
     return;
   }
-  void sendQuality(currentRun.eye, withAnswerTimes(quality, excludedFromAnswerTimes(currentRun), false));
+  void sendQuality(currentRun.eye, withAnswerTimes(quality, excludedFromAnswerTimes(currentRun), false), {
+    retryOnceOnNetworkFailure: true,
+  });
 }
 
 async function finishRun(): Promise<void> {
@@ -1208,8 +1396,9 @@ async function finishRun(): Promise<void> {
   const result = currentPlan.staircase.result;
   const scoredCount = currentPlan.staircase.scoredCount;
   finishedScoredCount = scoredCount;
-  const done = await writeState(
-    "complete",
+  const done = await writeCompleteRetryOnce(
+    runSessionId,
+    generation,
     landoltCompleteState(scoredCount, { run: currentRun, result }),
   );
   if (!done.ok) {
@@ -1348,12 +1537,12 @@ async function tryAdvanceFromResponded(): Promise<void> {
       if (!closedEvent.ok) {
         console.error(closedEvent.error);
       }
+      if (disposed || setupStopped || generation !== runGeneration) {
+        return;
+      }
       // A size closed and the test goes on: update the quality row without waiting for it.
       if (plan.staircase.status === "running") {
         writeQualitySizeClosed();
-      }
-      if (disposed || setupStopped || generation !== runGeneration) {
-        return;
       }
     }
 
@@ -1412,7 +1601,7 @@ async function onSessionNudgeOrPoll(): Promise<void> {
     return;
   }
   if (decision.kind === "stop-setup") {
-    await stopForSetup(decision.reason);
+    stopForSetup(decision.reason);
     return;
   }
   if (decision.kind === "start-countdown") {
@@ -1441,7 +1630,7 @@ export function watchSession(sessionId: string): void {
   }
   if (channel === null) {
     channel = joinSessionChannel(sessionId, () => {
-      void onSessionNudgeOrPoll();
+      void trackWork(onSessionNudgeOrPoll());
     });
   }
   if (pollTimer === null) {
@@ -1450,7 +1639,7 @@ export function watchSession(sessionId: string): void {
         return;
       }
       pollInFlight = true;
-      void onSessionNudgeOrPoll().finally(() => {
+      void trackWork(onSessionNudgeOrPoll()).finally(() => {
         pollInFlight = false;
       });
     }, POLL_MS);
@@ -1473,6 +1662,7 @@ function queueVisibility(state: "hidden" | "visible"): void {
     .catch((error: unknown) => {
       console.error(error);
     });
+  void trackWork(visibilityChain);
 }
 
 async function interruptActiveC(): Promise<void> {
@@ -1512,7 +1702,7 @@ async function presentFreshAfterVoid(): Promise<void> {
     return;
   }
   if (outcome !== "ok") {
-    await stopForSetup(outcome);
+    stopForSetup(outcome);
     return;
   }
   if (disposed || setupStopped) {
@@ -1525,7 +1715,11 @@ async function presentFreshAfterVoid(): Promise<void> {
   await presentNextC();
 }
 
-/** Puts up the next C: practice first, then the module's size with a fresh random direction. */
+/**
+ * Puts up the next C: practice first, then the module's size with a fresh random direction.
+ * A C that does not fit the window now is never put up: the test stops instead. The window may
+ * have shrunk while the C before it still fitted.
+ */
 async function presentNextC(): Promise<void> {
   if (disposed || setupStopped) {
     return;
@@ -1537,6 +1731,7 @@ async function presentNextC(): Promise<void> {
       msgCScreenCannotShow(
         cachedSnapshot.distanceMm ?? DEFAULT_TEST_DISTANCE_MM,
         cannotShowCrowding(),
+        cannotShowJourney(),
       ),
       "plan_missing",
     );
@@ -1545,6 +1740,13 @@ async function presentNextC(): Promise<void> {
   const shown = planNextC(currentPlan, Math.random);
   if (shown === null) {
     await finishRun();
+    return;
+  }
+  const setup = evaluateSetup(shown.stepIndex);
+  if (setup === null) {
+    console.error("setup probe is not registered");
+  } else if (setup !== "ok") {
+    stopForSetup(setup);
     return;
   }
   const trialIndex = nextTrialIndex;
@@ -1576,17 +1778,44 @@ async function presentNextC(): Promise<void> {
   });
   if (document.visibilityState === "hidden") {
     // No visibilitychange fires for a C put up in a hidden tab; commitVoid runs before the first await.
-    void interruptActiveC();
+    void trackWork(interruptActiveC());
   }
 }
 
 /** Stable onMeasured identity. Accepts a measurement only for the C on screen, once. */
 export function handleCanvasMeasured(measurement: LandoltMeasurement): void {
-  void acceptMeasurement(measurement);
+  void trackWork(acceptMeasurements(measurement));
+}
+
+/**
+ * Accepts this measurement, then the one kept while it was being saved, if any. A C is measured only
+ * once, so a measurement dropped here would leave its C on screen for good.
+ */
+async function acceptMeasurements(measurement: LandoltMeasurement): Promise<void> {
+  let next: LandoltMeasurement | null = measurement;
+  while (next !== null) {
+    await acceptMeasurement(next);
+    if (measureInFlight) {
+      // Kept for the save still going on, which takes it when it ends.
+      return;
+    }
+    next = keptMeasurement;
+    keptMeasurement = null;
+  }
 }
 
 async function acceptMeasurement(measurement: LandoltMeasurement): Promise<void> {
-  if (disposed || setupStopped || measureInFlight) {
+  if (disposed || setupStopped) {
+    return;
+  }
+  if (measureInFlight) {
+    // Newest C only: a canvas from an earlier C can finish drawing late.
+    if (
+      keptMeasurement === null ||
+      measurement.drawnTrialIndex >= keptMeasurement.drawnTrialIndex
+    ) {
+      keptMeasurement = measurement;
+    }
     return;
   }
   if (cachedSnapshot.phase !== "presenting") {
@@ -1613,11 +1842,15 @@ async function acceptMeasurement(measurement: LandoltMeasurement): Promise<void>
     return;
   }
   if (measurement.inkBounds === null) {
-    fail(MSG_C_NOT_MEASURED, "presentation_measure_failed");
+    fail(msgCNotMeasured(currentRun.journey ?? null), "presentation_measure_failed");
     return;
   }
 
   measureInFlight = true;
+  const generation = runGeneration;
+  /** False once this C was voided, replaced, stopped or left: nothing more is sent for it. */
+  const stillCurrent = (): boolean =>
+    generation === runGeneration && activeTrial === trial && !trial.voided;
   try {
     const payload = landoltPresentationPayload({
       shown: {
@@ -1641,12 +1874,22 @@ async function acceptMeasurement(measurement: LandoltMeasurement): Promise<void>
       return;
     }
     trial.recorded = true;
-    const generation = runGeneration;
-    const recorded = await sessionStore.recordPresentation(payload);
+    let recorded = await sessionStore.recordPresentation(payload);
+    if (!recorded.ok && recorded.error.kind === "network" && stillCurrent()) {
+      await waitBeforeSecondTry();
+      if (stillCurrent()) {
+        // If the first try was saved, this gives a unique-violation and the C is skipped below.
+        recorded = await sessionStore.recordPresentation(payload);
+      }
+    }
     if (generation !== runGeneration) {
       return;
     }
     if (!recorded.ok) {
+      if (!stillCurrent()) {
+        // Voided while it was being saved. The next C is up already, or comes when the tab is shown.
+        return;
+      }
       trial.recorded = false;
       if (recorded.error.kind === "unique-violation" && !skippingDuplicateTrial) {
         // presentations_session_id_trial_index_key: this trial index is already used. Skip it.
@@ -1695,16 +1938,27 @@ async function acceptMeasurement(measurement: LandoltMeasurement): Promise<void>
       fail(MSG_SESSION_CANNOT_CONTINUE, "presentation_run_missing");
       return;
     }
-    const stateResult = await writeState(
-      "running",
+    const presentationId = recorded.data;
+    const stateResult = await writeRunningRetryOnce(
       landoltAwaitingResponseState({
         trialIndex: trial.trialIndex,
-        presentationId: recorded.data,
+        presentationId,
         practice: trial.shown.practice,
         run: latestRun,
       }),
+      stillCurrent,
+      (session) => {
+        const state = parseAnyLoopState(session.currentState);
+        return (
+          session.status === "running" &&
+          state !== null &&
+          (state.phase === "awaiting_response" || state.phase === "responded") &&
+          state.presentationId === presentationId
+        );
+      },
     );
-    if (generation !== runGeneration) {
+    if (!stillCurrent()) {
+      // Voided or replaced during the write: the screen belongs to the next C, not to this one.
       return;
     }
     if (!stateResult.ok) {
@@ -1715,7 +1969,7 @@ async function acceptMeasurement(measurement: LandoltMeasurement): Promise<void>
     if (channel !== null) {
       await channel.sendNudge("awaiting_response");
     }
-    if (generation !== runGeneration) {
+    if (!stillCurrent()) {
       return;
     }
 
@@ -1738,6 +1992,7 @@ async function beginTrials(): Promise<void> {
       msgCScreenCannotShow(
         cachedSnapshot.distanceMm ?? DEFAULT_TEST_DISTANCE_MM,
         cannotShowCrowding(),
+        cannotShowJourney(),
       ),
       "begin_plan_missing",
     );
@@ -1753,7 +2008,11 @@ async function beginTrials(): Promise<void> {
       return;
     }
     if (session.status === "paired") {
-      const running = await writeState("running", readyState(currentRun));
+      const running = await writeRunningRetryOnce(
+        readyState(currentRun),
+        () => generation === runGeneration,
+        (saved) => saved.status === "running",
+      );
       if (generation !== runGeneration) {
         return;
       }
@@ -1779,8 +2038,7 @@ async function buildRemotePairing(sessionId: string): Promise<{
   qrDataUrl: string;
 }> {
   const remoteUrl = `${window.location.origin}/remote?session=${sessionId}`;
-  const qrcode = await import("qrcode");
-  const qrDataUrl = await qrcode.toDataURL(remoteUrl, { margin: 1, width: 280 });
+  const qrDataUrl = await QRCode.toDataURL(remoteUrl, { margin: 1, width: 280 });
   return { remoteUrl, qrDataUrl };
 }
 
@@ -1798,7 +2056,8 @@ export function dismissStartError(): void {
 /**
  * Leaves the result and goes back to the start screen. The finished session
  * is remembered so the next Start can point the phone at the new session,
- * as the letter test does. Eye, wear and distance are kept by the page.
+ * as the letter test does. The page decides which choices it keeps: staff keep
+ * all of them, customers choose again what they are wearing.
  */
 export function startAnotherTest(): void {
   const sessionId = cachedSnapshot.sessionId;
@@ -1871,7 +2130,11 @@ async function handOverFinishedTest(nextSessionId: string): Promise<void> {
  * Closes the held session unless it is complete or already abandoned, then
  * returns to the start screen holding nothing from it.
  */
-export async function backToStart(): Promise<void> {
+export function backToStart(): Promise<void> {
+  return trackWork(closeAndGoToStart());
+}
+
+async function closeAndGoToStart(): Promise<void> {
   if (backInFlight) {
     return;
   }
@@ -1879,12 +2142,15 @@ export async function backToStart(): Promise<void> {
   const heldSessionId = sessionStore.getSnapshot().sessionId ?? cachedSnapshot.sessionId;
   // C work still in flight stops at its next check instead of drawing or writing.
   runGeneration += 1;
+  startInFlight = false;
+  const generation = runGeneration;
   setupStopped = true;
   try {
     clearCountdown();
     stopPoll();
     leaveChannel();
     stopVisibilityTracking();
+    keptMeasurement = null;
     if (endedSessionClose !== null) {
       await endedSessionClose;
     }
@@ -1892,6 +2158,10 @@ export async function backToStart(): Promise<void> {
       await straySessionClose;
     }
     await closeOpenSession("back_to_start");
+    if (generation !== runGeneration) {
+      // The page was left meanwhile, and dispose() has already cleared everything.
+      return;
+    }
     if (heldSessionId !== null) {
       forgetOpenSession(heldSessionId);
     }
@@ -1909,7 +2179,12 @@ export async function backToStart(): Promise<void> {
   }
 }
 
-export async function start(
+export function start(...args: Parameters<typeof runStart>): Promise<void> {
+  return trackWork(runStart(...args));
+}
+
+/** After every wait: the page may have been left, and a newer start may be waiting for this one to end. */
+async function runStart(
   distance: DistanceConfirmation,
   nextCalibration: Calibration,
   viewportWidthCssPx: number,
@@ -1917,6 +2192,7 @@ export async function start(
   eye: LandoltEye,
   correction: RunContext["correction"],
   crowding: LandoltCrowding,
+  journey: LandoltJourney | null = null,
 ): Promise<void> {
   if (startInFlight) {
     return;
@@ -1927,38 +2203,44 @@ export async function start(
 
   startInFlight = true;
   const generation = runGeneration;
-  if (straySessionClose !== null) {
-    await straySessionClose;
-    if (generation !== runGeneration) {
-      startInFlight = false;
-      return;
-    }
-  }
-  if (endedSessionClose !== null) {
-    await endedSessionClose;
-    if (generation !== runGeneration) {
-      startInFlight = false;
-      return;
-    }
-  }
-  if (cachedSnapshot.sessionId !== null || sessionStore.getSnapshot().sessionId !== null) {
-    await closeOpenSession("new_start");
-    if (generation !== runGeneration) {
-      startInFlight = false;
-      return;
-    }
-  }
-  sessionStore.reset();
-  disposed = false;
-  setupStopped = false;
-  leaveChannel();
-  stopPoll();
-  stopVisibilityTracking();
-  activeTrial = null;
-  calibration = nextCalibration;
-  resetRunMemory();
-
+  // At once, before any wait: the form goes away, so what was chosen cannot change under this start.
+  patch({ phase: "creating" });
   try {
+    if (pendingWork.size > 0) {
+      // Taken before this start is in the set, so it never waits for itself.
+      await Promise.allSettled([...pendingWork]);
+      if (generation !== runGeneration) {
+        return;
+      }
+    }
+    if (straySessionClose !== null) {
+      await straySessionClose;
+      if (generation !== runGeneration) {
+        return;
+      }
+    }
+    if (endedSessionClose !== null) {
+      await endedSessionClose;
+      if (generation !== runGeneration) {
+        return;
+      }
+    }
+    if (cachedSnapshot.sessionId !== null || sessionStore.getSnapshot().sessionId !== null) {
+      await closeOpenSession("new_start");
+      if (generation !== runGeneration) {
+        return;
+      }
+    }
+    sessionStore.reset();
+    disposed = false;
+    setupStopped = false;
+    leaveChannel();
+    stopPoll();
+    stopVisibilityTracking();
+    activeTrial = null;
+    calibration = nextCalibration;
+    resetRunMemory();
+
     const gate = checkDistanceBeforeStart(distance);
     if (!gate.ok) {
       if (gate.reason === "not-confirmed") {
@@ -1974,6 +2256,8 @@ export async function start(
       return;
     }
 
+    const journeyKey: Pick<LandoltRunContext, "journey"> = journey === null ? {} : { journey };
+    const floorStepIndex = landoltFloorOf(journeyKey);
     let levels: ReturnType<typeof computeTestLevels>;
     try {
       levels = computeTestLevels({
@@ -1983,20 +2267,20 @@ export async function start(
         viewportWidthCssPx,
         viewportHeightCssPx,
         format: landoltTestFormat(crowding),
-        finestStepIndex: C_FINEST_STEP_INDEX,
+        finestStepIndex: floorStepIndex,
       });
     } catch (error) {
-      fail(msgCScreenCannotShow(distanceMm, crowding), "start_levels_failed", error);
+      fail(msgCScreenCannotShow(distanceMm, crowding, journey), "start_levels_failed", error);
       return;
     }
     if (levels.stepIndices.length === 0) {
-      fail(msgCScreenCannotShow(distanceMm, crowding), "start_no_drawable_levels");
+      fail(msgCScreenCannotShow(distanceMm, crowding, journey), "start_no_drawable_levels");
       return;
     }
 
-    const nextPlan = startLandoltPlan(levels.stepIndices, Math.random);
+    const nextPlan = startLandoltPlan(levels.stepIndices, Math.random, floorStepIndex);
     if (nextPlan === null) {
-      fail(msgCScreenCannotShow(distanceMm, crowding), "start_module_cannot_start");
+      fail(msgCScreenCannotShow(distanceMm, crowding, journey), "start_module_cannot_start");
       return;
     }
     const nextRun: LandoltRunContext = {
@@ -2008,6 +2292,7 @@ export async function start(
       testMode: "landolt",
       eye,
       crowding,
+      ...journeyKey,
     };
     run = nextRun;
     plan = nextPlan;
@@ -2018,6 +2303,7 @@ export async function start(
       eye,
       correction,
       crowding,
+      journey,
       distanceMm,
       sessionId: null,
       remoteUrl: null,
@@ -2039,8 +2325,11 @@ export async function start(
 
     const created = await sessionStore.createSession({
       distanceMmRequested: distanceMm,
-      clientBuild: LANDOLT_CLIENT_BUILD,
+      clientBuild: landoltClientBuildOf(nextRun),
     });
+    if (generation !== runGeneration) {
+      return;
+    }
     if (!created.ok) {
       fail(MSG_CONNECTION, "create_session_failed", created.error);
       return;
@@ -2048,6 +2337,9 @@ export async function start(
     rememberOpenSession(created.data.id);
 
     const mode = await sessionStore.setTestMode("landolt");
+    if (generation !== runGeneration) {
+      return;
+    }
     if (!mode.ok) {
       fail(MSG_CONNECTION, "set_test_mode_failed", mode.error);
       return;
@@ -2063,12 +2355,18 @@ export async function start(
     }
 
     const attached = await sessionStore.attachCalibration(nextCalibration);
+    if (generation !== runGeneration) {
+      return;
+    }
     if (!attached.ok) {
       fail(MSG_CONNECTION, "attach_calibration_failed", attached.error);
       return;
     }
 
     const ready = await writeState("created", readyState(nextRun));
+    if (generation !== runGeneration) {
+      return;
+    }
     if (!ready.ok) {
       fail(MSG_CONNECTION, "start_state_write_failed", ready.error);
       return;
@@ -2078,6 +2376,9 @@ export async function start(
       type: "distance_confirmed",
       payload: { distance_mm: distanceMm, recommended_mm: DEFAULT_TEST_DISTANCE_MM },
     });
+    if (generation !== runGeneration) {
+      return;
+    }
     if (!confirmedEvent.ok) {
       fail(MSG_CONNECTION, "distance_confirmed_event_failed", confirmedEvent.error);
       return;
@@ -2087,6 +2388,9 @@ export async function start(
       type: "test_started",
       payload: landoltTestStartedPayload({ run: nextRun, distanceMm }),
     });
+    if (generation !== runGeneration) {
+      return;
+    }
     if (!startedEvent.ok) {
       fail(MSG_CONNECTION, "test_started_event_failed", startedEvent.error);
       return;
@@ -2096,8 +2400,14 @@ export async function start(
 
     const sessionId = created.data.id;
     await handOverFinishedTest(sessionId);
+    if (generation !== runGeneration) {
+      return;
+    }
     setSessionIdInUrl(sessionId);
     const pairing = await buildRemotePairing(sessionId);
+    if (generation !== runGeneration) {
+      return;
+    }
 
     patch({
       phase: "waiting_for_phone",
@@ -2106,8 +2416,15 @@ export async function start(
       qrDataUrl: pairing.qrDataUrl,
     });
     requestScreenAwake();
+  } catch (error) {
+    // Whatever went wrong, "Setting up…" never stays: the form comes back with a message.
+    if (generation === runGeneration) {
+      fail(MSG_SETUP_FAILED, "start_unexpected", error);
+    }
   } finally {
-    startInFlight = false;
+    if (generation === runGeneration) {
+      startInFlight = false;
+    }
   }
 }
 
@@ -2134,6 +2451,7 @@ export function dispose(): void {
   beginInFlight = false;
   distanceAbandonInFlight = false;
   measureInFlight = false;
+  keptMeasurement = null;
   advanceInFlight = false;
   activeTrial = null;
   calibration = null;
@@ -2141,7 +2459,7 @@ export function dispose(): void {
   rememberedFinishedTest = null;
   finishedScoredCount = null;
   sessionStore.reset();
-  // The interrupted notice stays until staff dismiss it, including across a
+  // The interrupted notice stays until its button is pressed, including across a
   // development double mount, which disposes and mounts again.
   emit(
     cachedSnapshot.phase === "interrupted"

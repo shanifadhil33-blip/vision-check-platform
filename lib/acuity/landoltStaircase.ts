@@ -19,8 +19,9 @@
  * - Finer: a fail switches to confirming and retests the last size passed.
  * - Confirming: a pass at a size with one pass retests it; a fail moves one
  *   step coarser; a fail at the coarsest step ends the test as inconsistent.
- * - Any size reaching 2 passes ends the test: step -3 is test-floor, the
- *   finest available step is screen-limited, otherwise measured there.
+ * - Any size reaching 2 passes ends the test: the run's floor (step -3, or
+ *   -1 for the customer quick check) is test-floor, the finest available step
+ *   is screen-limited, otherwise measured there.
  * - At most 50 scored Cs. The C is applied first; if it ended the test that
  *   result stands, otherwise reaching 50 ends the test as inconsistent.
  * - Practice Cs never enter this module.
@@ -55,6 +56,12 @@ export const C_MAX_SCORED = 50;
 /** Finest step the test can ever offer: logMAR -0.3 (6/3). */
 export const C_FINEST_STEP_INDEX = -3;
 
+/** Where the customer quick check stops: logMAR -0.1 (6/5). */
+export const QUICK_FINEST_STEP_INDEX = -1;
+
+/** The floors a C run can have. Every floor parameter defaults to C_FINEST_STEP_INDEX. */
+export type CFloorStepIndex = typeof C_FINEST_STEP_INDEX | typeof QUICK_FINEST_STEP_INDEX;
+
 /** Coarsest step the test can ever offer: logMAR 1.0 (6/60). */
 export const C_COARSEST_STEP_INDEX = 10;
 
@@ -74,7 +81,7 @@ export type CAttempt = {
 
 export type CResult =
   | { kind: "measured"; stepIndex: number }
-  | { kind: "test-floor"; stepIndex: -3 }
+  | { kind: "test-floor"; stepIndex: CFloorStepIndex }
   | { kind: "screen-limited"; stepIndex: number }
   | { kind: "not-measurable"; coarsestStepIndex: number }
   | { kind: "inconsistent" };
@@ -88,6 +95,8 @@ export type CRunning = {
   scoredCount: number;
   notSureCount: number;
   lastPassedStepIndex: number | null;
+  /** The run's floor. Present only when it is not C_FINEST_STEP_INDEX, so staff states are unchanged. */
+  floorStepIndex?: CFloorStepIndex;
 };
 
 export type CFinished = {
@@ -101,12 +110,12 @@ export type CFinished = {
 
 export type CStaircaseState = CRunning | CFinished;
 
-function isValidRange(stepIndices: readonly number[]): boolean {
+function isValidRange(stepIndices: readonly number[], floorStepIndex: CFloorStepIndex): boolean {
   if (stepIndices.length === 0) return false;
   for (let i = 0; i < stepIndices.length; i += 1) {
     const stepIndex = stepIndices[i]!;
     if (!Number.isInteger(stepIndex)) return false;
-    if (stepIndex < C_FINEST_STEP_INDEX || stepIndex > C_COARSEST_STEP_INDEX) return false;
+    if (stepIndex < floorStepIndex || stepIndex > C_COARSEST_STEP_INDEX) return false;
     if (i > 0 && stepIndex !== stepIndices[i - 1]! + 1) return false;
   }
   return true;
@@ -122,8 +131,9 @@ function startStepIndex(stepIndices: readonly number[]): number {
 
 export function startCStaircase(
   stepIndices: readonly number[],
+  floorStepIndex: CFloorStepIndex = C_FINEST_STEP_INDEX,
 ): CRunning | { status: "cannot-start" } {
-  if (!isValidRange(stepIndices)) return { status: "cannot-start" };
+  if (!isValidRange(stepIndices, floorStepIndex)) return { status: "cannot-start" };
   return {
     status: "running",
     stepIndices: [...stepIndices],
@@ -133,6 +143,7 @@ export function startCStaircase(
     scoredCount: 0,
     notSureCount: 0,
     lastPassedStepIndex: null,
+    ...(floorStepIndex === C_FINEST_STEP_INDEX ? {} : { floorStepIndex }),
   };
 }
 
@@ -159,8 +170,12 @@ function applyOutcome(attempt: CAttempt, outcome: CTrialOutcome): CAttempt {
   return { ...attempt, outcomes, correct, wrong, notSure, passed };
 }
 
-function resultForSecondPass(stepIndex: number, stepIndices: readonly number[]): CResult {
-  if (stepIndex === C_FINEST_STEP_INDEX) return { kind: "test-floor", stepIndex: C_FINEST_STEP_INDEX };
+function resultForSecondPass(
+  stepIndex: number,
+  stepIndices: readonly number[],
+  floorStepIndex: CFloorStepIndex,
+): CResult {
+  if (stepIndex === floorStepIndex) return { kind: "test-floor", stepIndex: floorStepIndex };
   if (stepIndex === stepIndices[0]) return { kind: "screen-limited", stepIndex };
   return { kind: "measured", stepIndex };
 }
@@ -198,7 +213,13 @@ export function recordCTrial(state: CRunning, outcome: CTrialOutcome): CStaircas
 
     if (attempt.passed) {
       if (passCountAt(next, stepIndex) >= 2) {
-        return finish(resultForSecondPass(stepIndex, state.stepIndices));
+        return finish(
+          resultForSecondPass(
+            stepIndex,
+            state.stepIndices,
+            state.floorStepIndex ?? C_FINEST_STEP_INDEX,
+          ),
+        );
       }
       if (state.mode === "confirming") {
         next = { ...next, currentStepIndex: stepIndex, lastPassedStepIndex: stepIndex };

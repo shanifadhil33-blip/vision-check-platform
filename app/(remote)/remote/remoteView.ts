@@ -14,6 +14,7 @@ import {
   PHONE_C_WAITING_NEXT,
   PHONE_NOT_SURE,
   eyeCoverInstruction,
+  type LandoltJourney,
 } from "@/lib/acuity/landoltWording";
 import type { SloanLetter } from "@/lib/acuity/sloan";
 import type { AnyResponseChoice, ResponseChoice } from "@/lib/db/payloads";
@@ -101,6 +102,11 @@ export function phoneLookAtScreen(testMode: PhoneTestMode): string {
  */
 export function phoneEyeLine(state: AnyLoopState): string | null {
   return isLandoltState(state) ? eyeCoverInstruction(state.run.eye) : null;
+}
+
+/** "quick" for the customer quick check; null for a staff C run and for letters. */
+export function phoneJourney(state: AnyLoopState): LandoltJourney | null {
+  return isLandoltState(state) ? (state.run.journey ?? null) : null;
 }
 
 export function phonePrompt(testMode: PhoneTestMode, practice: boolean): string {

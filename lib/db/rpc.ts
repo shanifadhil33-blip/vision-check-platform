@@ -31,19 +31,45 @@ import {
 } from "./payloads";
 import type { Json } from "./types";
 
+/**
+ * Every call in this file has a time limit, applied once in callRpc, so no
+ * stuck request can hold up a test for good. Stopping a call does not undo it:
+ * the server may still have saved it, or may save it later.
+ */
+const RPC_TIMEOUT_MS = 15000;
+/** Shorter: this read comes first in a quality write's turn in the session store's chain. */
+const ANSWERED_LATENCIES_TIMEOUT_MS = 10000;
+
+type RpcReply = { data: unknown; error: unknown; status: number };
+
+type RpcRequest = PromiseLike<RpcReply> & {
+  abortSignal(signal: AbortSignal): PromiseLike<RpcReply>;
+};
+
+/**
+ * Stops the request once limitMs has passed. The stopped request comes back
+ * with status 0, which classifyPostgrestFailure reads as "network"; the
+ * library does not send it again, because rpc() is a POST
+ * (node_modules/@supabase/postgrest-js/src/PostgrestBuilder.ts, the fetch
+ * catch in executeWithRetry and the res.catch after it). The function check is
+ * for test clients that answer with a plain promise.
+ */
+function withTimeLimit(request: RpcRequest, limitMs: number): PromiseLike<RpcReply> {
+  return typeof request.abortSignal === "function"
+    ? request.abortSignal(AbortSignal.timeout(limitMs))
+    : request;
+}
+
 export type RpcResult<T> = { ok: true; data: T } | { ok: false; error: VcpError };
 
 async function callRpc<T>(
-  run: () => PromiseLike<{
-    data: unknown;
-    error: unknown;
-    status: number;
-  }>,
+  run: () => RpcRequest,
   parse: (data: unknown) => T | null,
   emptyMessage: string,
+  limitMs: number = RPC_TIMEOUT_MS,
 ): Promise<RpcResult<T>> {
   try {
-    const { data, error, status } = await run();
+    const { data, error, status } = await withTimeLimit(run(), limitMs);
     if (error) {
       return { ok: false, error: classifyPostgrestFailure(error, status) };
     }
@@ -92,7 +118,8 @@ export async function getAnsweredTrials(
 /**
  * The answer times of a session, from the same vcp_get_answered_trials call,
  * read with a parser that accepts letter and Landolt C rows alike. Used only
- * for the quality row's answer-time summary.
+ * for the quality row's answer-time summary. Stopped after
+ * ANSWERED_LATENCIES_TIMEOUT_MS.
  */
 export async function getAnsweredLatencies(sessionId: string): Promise<RpcResult<AnsweredLatency[]>> {
   return callRpc(
@@ -102,6 +129,7 @@ export async function getAnsweredLatencies(sessionId: string): Promise<RpcResult
       }),
     parseAnsweredLatencies,
     "vcp_get_answered_trials returned an unexpected shape",
+    ANSWERED_LATENCIES_TIMEOUT_MS,
   );
 }
 

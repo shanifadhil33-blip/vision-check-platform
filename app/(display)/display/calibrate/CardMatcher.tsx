@@ -19,6 +19,7 @@ import {
   CAL_STEP_1,
   CAL_STEP_2,
   CAL_ZOOM_WARNING_BODY,
+  CAL_ZOOM_WARNING_HEADING,
   outlineSizeWarning,
 } from "@/lib/calibration/calibrateWording";
 import { CardPlacementAnimation } from "./CardPlacementAnimation";
@@ -36,6 +37,23 @@ const CONFIRM_GUARD_MS = 500;
 function focusOnMount(element: HTMLElement | null): void {
   element?.focus();
 }
+
+/** Shown the whole time the zoom is wrong, with the save button beside it blocked. */
+export function ZoomWarning({ id }: { id: string }) {
+  return (
+    <div id={id} className="rounded border border-amber-300/60 bg-amber-300/10 p-3" role="status">
+      <p className="text-lg font-medium text-neutral-100">{CAL_ZOOM_WARNING_HEADING}</p>
+      <p className="mt-1 text-sm text-neutral-300">{CAL_ZOOM_WARNING_BODY}</p>
+    </div>
+  );
+}
+
+export const SAVE_BUTTON_CLASS =
+  "min-h-11 rounded bg-sky-500 px-4 py-2 font-medium text-neutral-950 hover:bg-sky-400";
+/** Added only while the zoom blocks the button, so the short guard after opening never flashes. */
+export const SAVE_BUTTON_BLOCKED_CLASS = "cursor-not-allowed opacity-60";
+
+const ZOOM_WARNING_ID = "card-zoom-warning";
 
 type CardMatcherProps = {
   deviceContext: DeviceContext;
@@ -88,7 +106,8 @@ export function CardMatcher({
   const outlineWarning = widthAdjusted ? outlineSizeWarning(plausibility) : null;
   const diagonalRounded = Math.round(screenSize.diagonalInches);
   const zoom = zoomSignal(outerWidthCssPx, deviceContext.viewportWidthCssPx);
-  const showSizeEstimate = zoom.state === "default" || zoom.state === "unknown";
+  const zoomBlocked = zoom.state === "not-default";
+  const showSizeEstimate = !zoomBlocked;
 
   useEffect(() => {
     const element = sliderRef.current;
@@ -137,7 +156,7 @@ export function CardMatcher({
   }
 
   function handleConfirm(): void {
-    if (!confirmReady) {
+    if (!confirmReady || zoomBlocked) {
       return;
     }
     if (isPinchZoomed()) {
@@ -281,15 +300,7 @@ export function CardMatcher({
             </p>
           ) : null
         ) : (
-          <div
-            className="rounded border border-amber-300/60 bg-amber-300/10 p-3"
-            role="status"
-          >
-            <p className="text-lg font-medium text-neutral-100">
-              Set zoom to 100% and close any side panel
-            </p>
-            <p className="mt-1 text-sm text-neutral-300">{CAL_ZOOM_WARNING_BODY}</p>
-          </div>
+          <ZoomWarning id={ZOOM_WARNING_ID} />
         )}
         {showDiagnostics ? (
           <p className="mt-2 font-mono text-xs text-neutral-500">
@@ -325,7 +336,7 @@ export function CardMatcher({
           <button
             type="button"
             onClick={onCancel}
-            className="rounded border border-neutral-600 px-4 py-2 text-neutral-200 hover:border-neutral-400"
+            className="min-h-11 rounded border border-neutral-600 px-4 py-2 text-neutral-200 hover:border-neutral-400"
           >
             Cancel
           </button>
@@ -333,8 +344,11 @@ export function CardMatcher({
         <button
           type="button"
           onClick={handleConfirm}
-          disabled={!confirmReady}
-          className="rounded bg-sky-500 px-4 py-2 font-medium text-neutral-950 hover:bg-sky-400"
+          disabled={!confirmReady || zoomBlocked}
+          aria-describedby={zoomBlocked ? ZOOM_WARNING_ID : undefined}
+          className={
+            zoomBlocked ? `${SAVE_BUTTON_CLASS} ${SAVE_BUTTON_BLOCKED_CLASS}` : SAVE_BUTTON_CLASS
+          }
         >
           Confirm
         </button>

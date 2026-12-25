@@ -3,7 +3,14 @@
 import Link from "next/link";
 import { useEffect, useState } from "react";
 import { formatDiagnosticsLine, zoomSignal, type Calibration } from "@/lib/calibration";
-import { CAL_CONTINUE, CAL_DONE } from "@/lib/calibration/calibrateWording";
+import {
+  CAL_CONTINUE,
+  CAL_DONE,
+  CAL_NOT_SET_UP,
+  CAL_READING,
+  CAL_SCREEN_CHANGED,
+  CAL_SET_UP_AGAIN,
+} from "@/lib/calibration/calibrateWording";
 import { CardMatchFlow } from "./CardMatchFlow";
 import { useCalibration } from "./useCalibration";
 import { VerifyStep } from "./VerifyStep";
@@ -50,15 +57,17 @@ export function CalibrateFlow({ showDiagnostics }: CalibrateFlowProps) {
   }, []);
 
   if (!ready || deviceContext === null || outerWidthCssPx === null) {
-    return (
-      <p className="text-neutral-400">{readingDelayPassed ? "Reading this display…" : null}</p>
-    );
+    const readingText = showDiagnostics ? "Reading this display…" : CAL_READING;
+    return <p className="text-neutral-400">{readingDelayPassed ? readingText : null}</p>;
   }
 
   const isValid = calibration !== null && validity?.ok === true;
   const isInvalid = calibration !== null && validity !== null && !validity.ok;
   const showMatcher = !isValid || isRecalibrating;
   const zoom = zoomSignal(outerWidthCssPx, deviceContext.viewportWidthCssPx);
+  // With the zoom wrong, the zoom message on the page is the only thing to put right first.
+  const showInvalidBox =
+    isInvalid && !isRecalibrating && (showDiagnostics || zoom.state !== "not-default");
   const includeScreenSize = zoom.state === "default" || zoom.state === "unknown";
 
   if (showMatcher) {
@@ -66,16 +75,24 @@ export function CalibrateFlow({ showDiagnostics }: CalibrateFlowProps) {
       <div className="flex w-full flex-col gap-6">
         {calibration === null ? (
           <p className="text-left text-neutral-400">
-            No calibration on this browser yet. Match a bank card to this screen to begin.
+            {showDiagnostics
+              ? "No calibration on this browser yet. Match a bank card to this screen to begin."
+              : CAL_NOT_SET_UP}
           </p>
         ) : null}
-        {isInvalid && !isRecalibrating ? (
+        {showInvalidBox ? (
           <div
             className="rounded border border-amber-700/60 bg-amber-950/40 px-4 py-3 text-left text-amber-100"
             role="status"
           >
-            <p className="font-medium">Calibration is no longer valid on this display.</p>
-            <p className="mt-1 text-sm text-amber-200/90">{validity.reason}</p>
+            <p className="font-medium">
+              {showDiagnostics
+                ? "Calibration is no longer valid on this display."
+                : CAL_SET_UP_AGAIN}
+            </p>
+            <p className="mt-1 text-sm text-amber-200/90">
+              {showDiagnostics ? validity.reason : CAL_SCREEN_CHANGED}
+            </p>
           </div>
         ) : null}
         <CardMatchFlow
@@ -128,15 +145,15 @@ export function CalibrateFlow({ showDiagnostics }: CalibrateFlowProps) {
           <Link
             ref={focusOnMount}
             aria-describedby={showDiagnostics ? undefined : CAL_DONE_ID}
-            href="/display/test"
-            className="rounded bg-sky-500 px-4 py-2 font-medium text-neutral-950 hover:bg-sky-400"
+            href="/display/quick"
+            className="inline-flex min-h-11 items-center rounded bg-sky-500 px-4 py-2 font-medium text-neutral-950 hover:bg-sky-400"
           >
             {CAL_CONTINUE}
           </Link>
           <button
             type="button"
             onClick={() => setIsRecalibrating(true)}
-            className="rounded border border-neutral-600 px-4 py-2 text-neutral-200 hover:border-neutral-400"
+            className="min-h-11 rounded border border-neutral-600 px-4 py-2 text-neutral-200 hover:border-neutral-400"
           >
             Match the card again
           </button>

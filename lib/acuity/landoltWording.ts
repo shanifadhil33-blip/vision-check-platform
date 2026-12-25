@@ -1,10 +1,10 @@
 /**
- * Staff and phone wording for the Landolt C comparison test. Pure values
- * (AGENTS.md rule 1). Letter test wording is reused from its own modules and
- * is never redefined here.
+ * Wording for the Landolt C test: the staff comparison page, the customer
+ * quick check and the phone. Pure values (AGENTS.md rule 1). Letter test
+ * wording is reused from its own modules and is never redefined here.
  */
 
-import { msgScreenCannotShow } from "./distanceSetup";
+import { metresText, msgScreenCannotShow } from "./distanceSetup";
 import type { LandoltDirection } from "./landoltStaircase";
 
 export type LandoltEye = "right" | "left" | "both";
@@ -49,13 +49,34 @@ export const CROWDING_RESULT_LABELS: Readonly<Record<LandoltCrowding, string>> =
 };
 export const PRACTICE_LABEL = "Practice";
 
+/** The customer quick check, as saved on its run. A staff run has no journey. */
+export type LandoltJourney = "quick";
+
+/*
+ * The client's own wording for the quick check, used word for word on the
+ * computer's start screen and on the phone. One definition each.
+ */
+export const QUICK_PAGE_TITLE = "Quick Vision Check";
+export const QUICK_GAP_QUESTION = "Which way is the gap facing?";
+export const QUICK_GAP_INSTRUCTION =
+  "Select the direction of the opening in the circle. Ignore the bars surrounding it.";
+export const QUICK_DO_NOT_GUESS = "Please don't guess. If you're unsure, select ‘Not sure’.";
+
 const CROWDED_NEEDS_MORE_ROOM = " Or choose Isolated C, which needs less room.";
 
 /**
  * Nothing fits, so the C test cannot start or go on. Isolated: the shared
  * message unchanged. Crowded: the same message, then the smaller option.
+ * Quick check: its own message, because a customer has no C type to choose.
  */
-export function msgCScreenCannotShow(distanceMm: number, crowding: LandoltCrowding): string {
+export function msgCScreenCannotShow(
+  distanceMm: number,
+  crowding: LandoltCrowding,
+  journey: LandoltJourney | null = null,
+): string {
+  if (journey === "quick") {
+    return `This screen can't show the test at ${metresText(distanceMm)}. Make the browser window full size, then press Start again. If it's already full size, use a larger screen.`;
+  }
   const base = msgScreenCannotShow(distanceMm);
   return crowding === "crowded" ? `${base}${CROWDED_NEEDS_MORE_ROOM}` : base;
 }
@@ -83,7 +104,18 @@ export const SETTING_UP = "Setting up…";
 export const CHECKING_CALIBRATION = "Checking calibration…";
 export const SET_UP_SCREEN_FIRST = "Please set up your screen before the test.";
 export const SET_UP_SCREEN_LINK = "Set up your screen";
+/** Quick check, directly above Start. The link is followed by a full stop. */
+export const DIFFERENT_SCREEN_QUESTION = "Using a different screen from last time?";
+export const SET_UP_SCREEN_AGAIN_LINK = "Set up your screen again";
 export const MSG_C_NOT_MEASURED = "The C could not be measured on this screen.";
+export const MSG_QUICK_C_NOT_MEASURED =
+  "The test couldn’t continue on this screen. Make the browser window full size, then start a new test.";
+
+/** The quick check tells the customer what to do next; staff keep the plain fact. */
+export function msgCNotMeasured(journey: LandoltJourney | null): string {
+  return journey === "quick" ? MSG_QUICK_C_NOT_MEASURED : MSG_C_NOT_MEASURED;
+}
+
 /**
  * The letter page says to refresh and carry on, because it resumes. The C page
  * has no resume, so its connection message says to start a new test instead.

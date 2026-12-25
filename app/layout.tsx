@@ -4,7 +4,7 @@ import "./globals.css";
 
 export const metadata: Metadata = {
   title: "Vision Check Platform",
-  description: "Browser-based online vision check. Phase A prototype.",
+  description: "A quick check of your distance vision, using your computer and your phone.",
 };
 
 export default function RootLayout({ children }: { children: ReactNode }) {

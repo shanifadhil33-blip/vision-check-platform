@@ -320,15 +320,15 @@ describe("setupCheck", () => {
     ).toBe("ok");
   });
 
-  it("S2 returns calibration before zoom or window when validity has failed", () => {
-    expect(
-      setupCheck({
-        validityOk: false,
-        zoomState: "not-default",
-        drawableStepIndices: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10],
-        currentStepIndex: 0,
-      }),
-    ).toBe("calibration");
+  it("S2 returns zoom before calibration, and calibration before window", () => {
+    const allFailed = {
+      validityOk: false,
+      drawableStepIndices: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10],
+      currentStepIndex: 0,
+    };
+    expect(setupCheck({ ...allFailed, zoomState: "not-default" })).toBe("zoom");
+    expect(setupCheck({ ...allFailed, zoomState: "default" })).toBe("calibration");
+    expect(setupCheck({ ...allFailed, zoomState: "unknown" })).toBe("calibration");
   });
 
   it("S3 returns zoom when zoom is not default and the rest is fine", () => {

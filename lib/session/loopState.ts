@@ -4,10 +4,12 @@ import { COARSEST_TESTED_STEP_INDEX, FINEST_TESTED_STEP_INDEX } from "@/lib/acui
 import {
   C_FINEST_STEP_INDEX,
   LANDOLT_DIRECTIONS,
+  QUICK_FINEST_STEP_INDEX,
+  type CFloorStepIndex,
   type CResult,
   type LandoltDirection,
 } from "@/lib/acuity/landoltStaircase";
-import type { LandoltCrowding, LandoltEye } from "@/lib/acuity/landoltWording";
+import type { LandoltCrowding, LandoltEye, LandoltJourney } from "@/lib/acuity/landoltWording";
 import type { Json } from "@/lib/db/types";
 
 export type RunContext = {
@@ -55,16 +57,29 @@ export type LoopState =
  * crowding is optional because C states saved before the C type existed have
  * no such key: those runs were all isolated, and landoltCrowdingOf reads a
  * missing key as "isolated". The C page always writes it on a new run.
+ *
+ * journey is "quick" for the customer quick check only. A staff run never
+ * carries the key, so staff JSON is unchanged.
  */
 export type LandoltRunContext = RunContext & {
   testMode: "landolt";
   eye: LandoltEye;
   crowding?: LandoltCrowding;
+  journey?: LandoltJourney;
 };
 
 /** The C type of a run; a run saved before the C type existed is isolated. */
 export function landoltCrowdingOf(run: LandoltRunContext): LandoltCrowding {
   return run.crowding ?? "isolated";
+}
+
+/**
+ * The finest step a run may offer, and the only step that ends it as
+ * test-floor: 6/5 for the quick check, 6/3 for staff. The one place this is
+ * decided. null (no run yet) gives the staff floor.
+ */
+export function landoltFloorOf(run: Pick<LandoltRunContext, "journey"> | null): CFloorStepIndex {
+  return run?.journey === "quick" ? QUICK_FINEST_STEP_INDEX : C_FINEST_STEP_INDEX;
 }
 
 /**
@@ -321,7 +336,12 @@ export function parseLandoltRunContext(value: unknown): LandoltRunContext | null
   if (crowding !== undefined && (typeof crowding !== "string" || !CROWDINGS.has(crowding))) {
     return null;
   }
-  const base = parseRunContext(value, C_FINEST_STEP_INDEX);
+  const journey = value.journey;
+  if (journey !== undefined && journey !== "quick") {
+    return null;
+  }
+  const journeyKey: Pick<LandoltRunContext, "journey"> = journey === undefined ? {} : { journey };
+  const base = parseRunContext(value, landoltFloorOf(journeyKey));
   if (base === null) {
     return null;
   }
@@ -331,32 +351,35 @@ export function parseLandoltRunContext(value: unknown): LandoltRunContext | null
   if (crowding !== undefined) {
     parsed.crowding = crowding as LandoltCrowding;
   }
-  return parsed;
+  return { ...parsed, ...journeyKey };
 }
 
-/** C step bounds: -3 to 10. Letter results never come through here. */
-function isStepIndex(value: unknown): value is number {
+/** C step bounds: the run's floor to 10. Letter results never come through here. */
+function isStepIndex(value: unknown, floorStepIndex: CFloorStepIndex): value is number {
   return (
     typeof value === "number" &&
     Number.isInteger(value) &&
-    value >= C_FINEST_STEP_INDEX &&
+    value >= floorStepIndex &&
     value <= COARSEST_TESTED_STEP_INDEX
   );
 }
 
-export function parseCResult(value: unknown): CResult | null {
+export function parseCResult(
+  value: unknown,
+  floorStepIndex: CFloorStepIndex = C_FINEST_STEP_INDEX,
+): CResult | null {
   if (!isRecord(value)) {
     return null;
   }
   const kind = value.kind;
   if (kind === "measured" || kind === "screen-limited") {
-    return isStepIndex(value.stepIndex) ? { kind, stepIndex: value.stepIndex } : null;
+    return isStepIndex(value.stepIndex, floorStepIndex) ? { kind, stepIndex: value.stepIndex } : null;
   }
   if (kind === "test-floor") {
-    return value.stepIndex === C_FINEST_STEP_INDEX ? { kind, stepIndex: C_FINEST_STEP_INDEX } : null;
+    return value.stepIndex === floorStepIndex ? { kind, stepIndex: floorStepIndex } : null;
   }
   if (kind === "not-measurable") {
-    return isStepIndex(value.coarsestStepIndex)
+    return isStepIndex(value.coarsestStepIndex, floorStepIndex)
       ? { kind, coarsestStepIndex: value.coarsestStepIndex }
       : null;
   }
@@ -398,7 +421,7 @@ function parseLandoltLoopState(value: Record<string, unknown>): LandoltLoopState
       testMode: "landolt",
       trialsCompleted: value.trialsCompleted,
       run,
-      result: parseCResult(value.result),
+      result: parseCResult(value.result, landoltFloorOf(run)),
       nextSessionId: nextSessionIdFrom(value.nextSessionId),
     };
   }
@@ -566,6 +589,9 @@ function runJson(run: RunContext): Json {
     body.eye = run.eye;
     if (run.crowding !== undefined) {
       body.crowding = run.crowding;
+    }
+    if (run.journey !== undefined) {
+      body.journey = run.journey;
     }
   }
   return body;

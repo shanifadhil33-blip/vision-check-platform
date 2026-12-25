@@ -35,8 +35,20 @@ export const CAL_OUTLINE_TOO_LARGE =
 export const CAL_OUTLINE_TOO_SMALL =
   "The outline looks smaller than a bank card. Make it wider until the card’s edges line up.";
 
+export const CAL_ZOOM_WARNING_HEADING = "Set zoom to 100% and close any side panel";
+
 export const CAL_ZOOM_WARNING_BODY =
   "Press Ctrl+0, or Cmd+0 on a Mac, and close any panel open at the side of the browser.";
+
+export const CAL_READING = "Checking your screen…";
+
+export const CAL_NOT_SET_UP =
+  "This screen hasn’t been set up yet. Match a bank card to begin.";
+
+export const CAL_SET_UP_AGAIN = "Please set up this screen again.";
+
+export const CAL_SCREEN_CHANGED =
+  "Something about this screen has changed since last time.";
 
 export const CAL_PAGE_TITLE = "Set up your screen";
 

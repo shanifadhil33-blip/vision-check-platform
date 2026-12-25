@@ -333,6 +333,14 @@ export async function appendEvent(args: {
  */
 export type QualityWrite = Json | ((sessionId: string) => Promise<Json | null>);
 
+export type QualityWriteOptions = {
+  /**
+   * Off by default. When on, a first attempt that fails with kind "network"
+   * is sent once more with the same payload, before the next write starts.
+   */
+  retryOnceOnNetworkFailure?: boolean;
+};
+
 /** Returned as data when a builder skipped its write. No RPC was made. */
 export const QUALITY_WRITE_SKIPPED = "skipped";
 
@@ -342,10 +350,15 @@ let qualityChain: Promise<unknown> = Promise.resolve();
 /**
  * Writes the quality row for the session current when this is called, not
  * when it runs. Calls run strictly in order: each starts only after the
- * previous one has settled, success or failure, so an older write can never
- * land after a newer one. The letter page writes eye both.
+ * previous one has settled, success or failure, so writes are always sent in
+ * order. A write stopped by its time limit (lib/db/rpc.ts) counts as settled,
+ * though the server may still finish it. The letter page writes eye both.
  */
-export function upsertTestQuality(quality: QualityWrite, eye: Eye = "both"): Promise<RpcResult<string>> {
+export function upsertTestQuality(
+  quality: QualityWrite,
+  eye: Eye = "both",
+  options: QualityWriteOptions = {},
+): Promise<RpcResult<string>> {
   const sessionId = cachedSnapshot.sessionId;
   if (sessionId === null) {
     const error = noSessionError();
@@ -365,7 +378,10 @@ export function upsertTestQuality(quality: QualityWrite, eye: Eye = "both"): Pro
     if (payload === null) {
       return { ok: true, data: QUALITY_WRITE_SKIPPED };
     }
-    const result = await rpcUpsertTestQuality({ sessionId, eye, quality: payload });
+    let result = await rpcUpsertTestQuality({ sessionId, eye, quality: payload });
+    if (options.retryOnceOnNetworkFailure === true && !result.ok && result.error.kind === "network") {
+      result = await rpcUpsertTestQuality({ sessionId, eye, quality: payload });
+    }
     if (!result.ok) {
       setLastError(result.error);
       return result;
@@ -404,8 +420,12 @@ export async function setTestMode(testMode: TestMode): Promise<RpcResult<TestMod
  * Quality row for the eye tested (the Landolt C page). Goes through
  * upsertTestQuality, so it shares the one ordered chain.
  */
-export function upsertTestQualityForEye(eye: Eye, quality: QualityWrite): Promise<RpcResult<string>> {
-  return upsertTestQuality(quality, eye);
+export function upsertTestQualityForEye(
+  eye: Eye,
+  quality: QualityWrite,
+  options: QualityWriteOptions = {},
+): Promise<RpcResult<string>> {
+  return upsertTestQuality(quality, eye, options);
 }
 
 function upsertResponse(presentationId: string, entry: ResponseEntry<AnyResponseChoice>): void {

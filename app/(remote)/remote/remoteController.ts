@@ -6,6 +6,7 @@ import {
   phoneShowsReconnecting,
 } from "@/lib/acuity/autoStart";
 import { PHONE_SESSION_ENDED } from "@/lib/acuity/flowWording";
+import type { LandoltJourney } from "@/lib/acuity/landoltWording";
 import type { SloanLetter } from "@/lib/acuity/sloan";
 import type { VcpError, VcpErrorKind } from "@/lib/db/errors";
 import { isDirectionChoice, type AnyResponseChoice } from "@/lib/db/payloads";
@@ -20,6 +21,7 @@ import * as sessionStore from "@/lib/session/sessionStore";
 import {
   choosingPatch,
   phoneEyeLine,
+  phoneJourney,
   phoneSentLabel,
   respondedStateFor,
   testModeOf,
@@ -88,6 +90,8 @@ export type RemoteSnapshot = {
   practice: boolean;
   /** The C run is crowded (Landolt C only): the phone adds the ignore-the-bars line. */
   crowded: boolean;
+  /** "quick": the customer quick check, whose C screens show the client's instructions. */
+  journey: LandoltJourney | null;
   /** Which eye to cover, from the C run; null for letters. */
   eyeLine: string | null;
   /** Movement detection only; null whenever the switch is off. */
@@ -116,6 +120,7 @@ const SERVER_SNAPSHOT: RemoteSnapshot = {
   testMode: "letters",
   practice: false,
   crowded: false,
+  journey: null,
   eyeLine: null,
   movement: null,
 };
@@ -304,6 +309,14 @@ function patchEyeLine(state: AnyLoopState): void {
   }
 }
 
+/** Patches only on a change, so a letter or staff C state (always null) never adds a patch. */
+function patchJourney(state: AnyLoopState): void {
+  const journey = phoneJourney(state);
+  if (journey !== cachedSnapshot.journey) {
+    patch({ journey });
+  }
+}
+
 function applyLoopState(state: AnyLoopState | null, status: string | null): void {
   if (status === "abandoned") {
     showSessionEnded();
@@ -316,6 +329,7 @@ function applyLoopState(state: AnyLoopState | null, status: string | null): void
       patch({ testMode });
     }
     patchEyeLine(state);
+    patchJourney(state);
   }
 
   if (status === "complete" || (state !== null && state.phase === "complete")) {
@@ -533,6 +547,7 @@ export async function bootstrap(sessionId: string): Promise<void> {
   }
   if (loadedState !== null) {
     patchEyeLine(loadedState);
+    patchJourney(loadedState);
   }
 
   if (loaded.data.status === "created") {

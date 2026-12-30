@@ -190,7 +190,7 @@ export default function ResultsClient() {
   const loaded = status.kind === "loaded" ? status.loaded : null;
 
   return (
-    <main className="mx-auto flex w-full max-w-4xl flex-1 flex-col gap-6 px-6 py-10">
+    <main className="mx-auto flex w-full max-w-5xl flex-1 flex-col gap-6 px-6 py-10">
       <header className="flex flex-col gap-2">
         <h1 className="text-2xl font-semibold text-neutral-100">{HEADING}</h1>
         <p className={BODY_CLASS}>{STAFF_LINE}</p>

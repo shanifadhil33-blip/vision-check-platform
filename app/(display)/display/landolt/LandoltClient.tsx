@@ -39,8 +39,10 @@ import {
 } from "@/lib/acuity/landoltRun";
 import {
   CHECKING_CALIBRATION,
+  CONNECTING_PHONE,
   CROWDING_LABELS,
   CROWDING_QUESTION,
+  DIFFERENT_PHONE_SHOW_CODE,
   DIFFERENT_SCREEN_QUESTION,
   EYE_LABELS,
   EYE_QUESTION,
@@ -105,6 +107,8 @@ const CORRECTION_CHOICES = ["none", "contacts", "glasses"] as const satisfies re
 const CHECKING_TEXT_DELAY_MS = 300;
 /** A press that takes no longer than this never flashes a new label. */
 const BUSY_LABEL_DELAY_MS = 300;
+/** How long the last test's phone gets to join by itself before the code appears. */
+const PHONE_FOLLOW_WAIT_MS = 10000;
 const SMALL_ROOM_DISTANCE_MM = 2000;
 
 /* Classes copied from TestClient.tsx so both test pages look the same. */
@@ -213,6 +217,8 @@ export default function LandoltClient({ audience = "staff" }: { audience?: Lando
   const [startHint, setStartHint] = useState<LandoltStartHint>(null);
   const [startPressCount, setStartPressCount] = useState(0);
   const [codeAgainSessionId, setCodeAgainSessionId] = useState<string | null>(null);
+  /** The session whose code is shown although its phone was expected to join by itself. */
+  const [codeShownSessionId, setCodeShownSessionId] = useState<string | null>(null);
   const [checkingDelayPassed, setCheckingDelayPassed] = useState(false);
   const [leavingInterrupted, setLeavingInterrupted] = useState(false);
   const [goingBack, setGoingBack] = useState(false);
@@ -222,6 +228,7 @@ export default function LandoltClient({ audience = "staff" }: { audience?: Lando
   const focusStartMessageRef = useRef(false);
   const largeActionClass = forCustomer ? CUSTOMER_LARGE_ACTION_CLASS : PRIMARY_LARGE_ACTION_CLASS;
   const pairingInstructionRef = useRef<HTMLParagraphElement>(null);
+  const connectingPhoneRef = useRef<HTMLParagraphElement>(null);
   const startMessageRef = useRef<HTMLDivElement>(null);
   const mountCloseStarted = useRef(false);
   const validityOkRef = useRef(false);
@@ -232,6 +239,12 @@ export default function LandoltClient({ audience = "staff" }: { audience?: Lando
   if (codeAgainSessionId !== null && snap.phase !== "ready") {
     setCodeAgainSessionId(null);
   }
+
+  const waitingForPhone = snap.phase === "waiting_for_phone";
+  /** In place of the code: the last test's phone is on its way to this session. */
+  const connectingPhone =
+    waitingForPhone && snap.phoneFollowing && codeShownSessionId !== snap.sessionId;
+  const showCode = waitingForPhone && !connectingPhone;
 
   let startMessage: string | null = null;
   if (snap.sessionId === null && (snap.phase === "idle" || snap.phase === "error")) {
@@ -327,10 +340,25 @@ export default function LandoltClient({ audience = "staff" }: { audience?: Lando
   }, []);
 
   useEffect(() => {
-    if (snap.phase === "waiting_for_phone") {
+    if (connectingPhone) {
+      connectingPhoneRef.current?.focus();
+    } else if (showCode) {
       pairingInstructionRef.current?.focus();
     }
-  }, [snap.phase]);
+  }, [connectingPhone, showCode]);
+
+  useEffect(() => {
+    // Not while Back is closing this test: its code would be of no use any more.
+    if (!connectingPhone || goingBack) {
+      return;
+    }
+    const timer = setTimeout(() => {
+      setCodeShownSessionId(snap.sessionId);
+    }, PHONE_FOLLOW_WAIT_MS);
+    return () => {
+      clearTimeout(timer);
+    };
+  }, [connectingPhone, goingBack, snap.sessionId]);
 
   useEffect(() => {
     function syncProbeWindow(): void {
@@ -742,9 +770,9 @@ export default function LandoltClient({ audience = "staff" }: { audience?: Lando
         snap.phase === "waiting_for_phone" ||
         snap.phase === "ready") && (
         <section
-          className={`flex flex-col items-center text-center ${snap.phase === "waiting_for_phone" ? "gap-4" : "gap-6"}`}
+          className={`flex flex-col items-center text-center ${showCode ? "gap-4" : "gap-6"}`}
         >
-          {snap.phase === "waiting_for_phone" && snap.qrDataUrl !== null && (
+          {showCode && snap.qrDataUrl !== null && (
             <Image
               src={snap.qrDataUrl}
               alt={QR_ALT}
@@ -754,7 +782,7 @@ export default function LandoltClient({ audience = "staff" }: { audience?: Lando
               className="rounded bg-white p-2"
             />
           )}
-          {snap.phase === "waiting_for_phone" && (
+          {showCode && (
             <p
               ref={pairingInstructionRef}
               tabIndex={-1}
@@ -767,9 +795,16 @@ export default function LandoltClient({ audience = "staff" }: { audience?: Lando
             {snap.phase === "creating" && (
               <p className="text-left text-base text-neutral-300">{SETTING_UP}</p>
             )}
-            {snap.phase === "waiting_for_phone" && (
-              <p className="text-neutral-400">{WAITING_FOR_PHONE}</p>
+            {connectingPhone && (
+              <p
+                ref={connectingPhoneRef}
+                tabIndex={-1}
+                className="text-2xl text-neutral-100 outline-none"
+              >
+                {CONNECTING_PHONE}
+              </p>
             )}
+            {showCode && <p className="text-neutral-400">{WAITING_FOR_PHONE}</p>}
             {snap.phase === "ready" && (
               <>
                 <p className="text-2xl text-emerald-400">{MAIN_PHONE_CONNECTED}</p>
@@ -782,6 +817,18 @@ export default function LandoltClient({ audience = "staff" }: { audience?: Lando
               </>
             )}
           </div>
+          {connectingPhone && (
+            <button
+              type="button"
+              disabled={goingBack}
+              onClick={() => {
+                setCodeShownSessionId(snap.sessionId);
+              }}
+              className={`${TEXT_ACTION_CLASS} disabled:cursor-wait disabled:opacity-60`}
+            >
+              {DIFFERENT_PHONE_SHOW_CODE}
+            </button>
+          )}
           {showCodeAgain && snap.qrDataUrl !== null && (
             <>
               <Image

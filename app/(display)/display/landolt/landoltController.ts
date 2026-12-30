@@ -144,6 +144,8 @@ export type LandoltSnapshot = {
   errorDetail: string | null;
   countdownValue: number | null;
   stopReason: "calibration" | "zoom" | "window" | null;
+  /** The finished test's phone was given this session, so it joins by itself without the code. */
+  phoneFollowing: boolean;
 };
 
 type ActiveC = {
@@ -196,6 +198,7 @@ const SERVER_SNAPSHOT: LandoltSnapshot = {
   errorDetail: null,
   countdownValue: null,
   stopReason: null,
+  phoneFollowing: false,
 };
 
 const listeners = new Set<() => void>();
@@ -429,6 +432,7 @@ function fail(message: string, reason: string, error?: unknown): void {
     errorMessage: message,
     errorDetail: errorDetailText(reason, error),
     countdownValue: null,
+    phoneFollowing: false,
   });
 }
 
@@ -699,6 +703,7 @@ function showSessionEndedScreen(message: string, reason: string, error?: unknown
     result: null,
     countdownValue: null,
     stopReason: null,
+    phoneFollowing: false,
   });
 }
 
@@ -931,6 +936,7 @@ function stopForSetup(reason: "calibration" | "zoom" | "window"): void {
     currentPractice: false,
     countdownValue: null,
     stopReason: reason,
+    phoneFollowing: false,
   });
 }
 
@@ -1442,6 +1448,7 @@ async function finishRun(): Promise<void> {
     currentPractice: false,
     errorMessage: null,
     errorDetail: null,
+    phoneFollowing: false,
   });
 }
 
@@ -2092,13 +2099,15 @@ export function startAnotherTest(): void {
     sizeRows: [],
     scoredCount: 0,
     notSureCount: 0,
+    phoneFollowing: false,
   });
 }
 
-async function handOverFinishedTest(nextSessionId: string): Promise<void> {
+/** True only when the finished session was saved with the new id, so its phone moves here by itself. */
+async function handOverFinishedTest(nextSessionId: string): Promise<boolean> {
   const prior = rememberedFinishedTest;
   if (prior === null) {
-    return;
+    return false;
   }
   try {
     const handover = await rpcSetSessionState({
@@ -2121,6 +2130,7 @@ async function handOverFinishedTest(nextSessionId: string): Promise<void> {
         console.error(logged.error);
       }
     }
+    return handover.ok;
   } finally {
     rememberedFinishedTest = null;
   }
@@ -2204,7 +2214,7 @@ async function runStart(
   startInFlight = true;
   const generation = runGeneration;
   // At once, before any wait: the form goes away, so what was chosen cannot change under this start.
-  patch({ phase: "creating" });
+  patch({ phase: "creating", phoneFollowing: false });
   try {
     if (pendingWork.size > 0) {
       // Taken before this start is in the set, so it never waits for itself.
@@ -2399,7 +2409,7 @@ async function runStart(
     writeQualityStart(nextRun, distanceMm);
 
     const sessionId = created.data.id;
-    await handOverFinishedTest(sessionId);
+    const phoneFollowing = await handOverFinishedTest(sessionId);
     if (generation !== runGeneration) {
       return;
     }
@@ -2414,6 +2424,7 @@ async function runStart(
       sessionId,
       remoteUrl: pairing.remoteUrl,
       qrDataUrl: pairing.qrDataUrl,
+      phoneFollowing,
     });
     requestScreenAwake();
   } catch (error) {

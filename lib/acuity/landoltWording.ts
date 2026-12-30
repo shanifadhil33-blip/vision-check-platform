@@ -100,6 +100,9 @@ export const INTERRUPTED_TEXT =
 export const PAIRING_INSTRUCTION =
   "Scan this code with your phone’s camera to use it for your answers.";
 export const WAITING_FOR_PHONE = "Waiting for the phone to connect…";
+/** Shown in place of the code while the phone of the last test moves to this one by itself. */
+export const CONNECTING_PHONE = "Connecting your phone…";
+export const DIFFERENT_PHONE_SHOW_CODE = "Using a different phone? Show the code";
 export const SETTING_UP = "Setting up…";
 export const CHECKING_CALIBRATION = "Checking calibration…";
 export const SET_UP_SCREEN_FIRST = "Please set up your screen before the test.";
